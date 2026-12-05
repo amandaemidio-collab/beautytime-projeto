@@ -1,62 +1,62 @@
-"""Shared BeautyTime design tokens and component styles."""
+"""Shared Talkia Time design tokens and component styles."""
 
 import reflex as rx
 
 COLORS = {
-    "background": "#F6F1EA",
-    "linen": "#FCFAF6",
-    "surface": "#FFFEFC",
-    "text": "#2E2620",
-    "muted": "#75675C",
-    "accent": "#4A3A2E",
-    "accent_hover": "#382B22",
-    "accent_text": "#4A3A2E",
-    "primary_foreground": "#FAF6F0",
-    "secondary": "#EBE1D5",
-    "sand": "#DDCDB9",
-    "detail": "#BF9C72",
-    "border": "#E6DCD0",
-    "input": "#DED3C6",
-    "success": "#2F6648",
-    "success_soft": "#E6F2EA",
+    "background": "#F2F6F3",
+    "linen": "#FAFCFB",
+    "surface": "#FFFFFF",
+    "text": "#152420",
+    "muted": "#5B6270",
+    "accent": "#12A57A",
+    "accent_hover": "#0C8A64",
+    "accent_text": "#0B6B4F",
+    "primary_foreground": "#FFFFFF",
+    "secondary": "#E7F1EB",
+    "sand": "#D6E5DC",
+    "detail": "#21443B",
+    "border": "#DCE7E0",
+    "input": "#C4D6CC",
+    "success": "#1F7A4D",
+    "success_soft": "#E6F4EC",
     "warning": "#8A6224",
     "warning_soft": "#F7EEDA",
     "error": "#9A3B42",
     "error_soft": "#FAE9EA",
-    "muted_brand": "#75675C",
+    "muted_brand": "#3F5A50",
 }
 
 SHADOWS = {
     "soft": (
-        "0 1px 2px rgba(46, 38, 32, 0.04), "
-        "0 4px 14px -6px rgba(46, 38, 32, 0.08)"
+        "0 1px 2px rgba(18, 34, 27, 0.04), "
+        "0 4px 14px -6px rgba(18, 34, 27, 0.08)"
     ),
     "card": (
-        "0 1px 2px rgba(46, 38, 32, 0.04), "
-        "0 18px 40px -18px rgba(46, 38, 32, 0.16)"
+        "0 1px 2px rgba(18, 34, 27, 0.04), "
+        "0 18px 40px -18px rgba(18, 34, 27, 0.16)"
     ),
     "lift": (
-        "0 2px 4px rgba(46, 38, 32, 0.05), "
-        "0 26px 50px -20px rgba(46, 38, 32, 0.24)"
+        "0 2px 4px rgba(18, 34, 27, 0.05), "
+        "0 26px 50px -20px rgba(18, 34, 27, 0.24)"
     ),
     "button": (
         "inset 0 1px 0 rgba(255, 255, 255, 0.12), "
-        "0 8px 18px -8px rgba(46, 38, 32, 0.45)"
+        "0 8px 18px -8px rgba(18, 34, 27, 0.45)"
     ),
-    "focus_input": "0 0 0 4px rgba(191, 156, 114, 0.25)",
+    "focus_input": "0 0 0 4px rgba(18, 165, 122, 0.28)",
     "tile": (
-        "0 1px 2px rgba(46, 38, 32, 0.04), "
-        "0 4px 14px -6px rgba(46, 38, 32, 0.08)"
+        "0 1px 2px rgba(18, 34, 27, 0.04), "
+        "0 4px 14px -6px rgba(18, 34, 27, 0.08)"
     ),
 }
 
-FONT_FAMILY = '"Manrope", ui-sans-serif, system-ui, sans-serif'
-HEADING_FONT_FAMILY = '"Cormorant Garamond", Georgia, serif'
-RADIX_ACCENT = "brown"
+FONT_FAMILY = '"Inter", ui-sans-serif, system-ui, sans-serif'
+HEADING_FONT_FAMILY = '"Montserrat", "Inter", ui-sans-serif, sans-serif'
+RADIX_ACCENT = "green"
 FONT_STYLESHEET = (
     "https://fonts.googleapis.com/css2?"
-    "family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&"
-    "family=Manrope:wght@400;500;600;700&display=swap"
+    "family=Inter:wght@400;500;600;700;800&"
+    "family=Montserrat:wght@700;800&display=swap"
 )
 
 MAX_WIDTHS = {
@@ -74,7 +74,7 @@ PAGE_STYLE = {
     "min_height": "100vh",
     "background_color": COLORS["background"],
     "background_image": (
-        "radial-gradient(ellipse at top, rgba(191, 156, 114, 0.10), "
+        "radial-gradient(ellipse at top, rgba(18, 165, 122, 0.08), "
         "transparent 48%)"
     ),
     "font_family": FONT_FAMILY,
@@ -457,7 +457,7 @@ BADGE_STYLES = {
 
 def brand() -> rx.Component:
     return rx.hstack(
-        rx.text("Beauty", color=COLORS["accent"]),
+        rx.text("Talkia", color=COLORS["accent"]),
         rx.text("Time", color=COLORS["detail"], font_style="italic"),
         align="baseline",
         spacing="0",

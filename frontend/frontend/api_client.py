@@ -34,6 +34,18 @@ def _request_json(
     payload: dict[str, object] | None = None,
     token: str = "",
 ) -> tuple[int, dict[str, object] | list[object]]:
+    # Backend Supabase: URLs "supabase://grupo/caminho" são atendidas
+    # pelo tradutor (frontend/supabase_client.py) em vez do Xano.
+    if url.startswith("supabase://"):
+        from frontend.supabase_client import dispatch_supabase_url
+
+        status, data = dispatch_supabase_url(
+            method, url, payload, token or None
+        )
+        if not isinstance(data, (dict, list)):
+            return status, {"message": "A API retornou uma resposta inválida."}
+        return status, data
+
     headers = {"Accept": "application/json"}
     body = None
     if payload is not None:

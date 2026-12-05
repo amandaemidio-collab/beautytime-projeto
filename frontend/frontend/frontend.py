@@ -1,4 +1,4 @@
-"""BeautyTime booking, account, and public-company pages."""
+"""Talkia Time booking, account, and public-company pages."""
 
 import json
 import math
@@ -13,6 +13,7 @@ import reflex as rx
 from frontend.api_client import request_json, request_json_list
 from frontend.api_config import api_url
 from frontend.formatting import price_label as _price_label
+from frontend.legal import privacidade_page, termos_page
 from frontend.platform_panel import (
     PlatformState,
     platform_home_page,
@@ -116,6 +117,71 @@ def _duration_label(minutes: int) -> str:
     if not remainder:
         return f"{hours}h"
     return f"{hours}h {remainder}min"
+
+
+def _deposit_amount_cents(price_cents: int) -> int:
+    """Default simulated deposit: 30% of the price, rounded to the cent."""
+    return (price_cents * DEPOSIT_DEFAULT_PERCENT + 50) // 100
+
+
+def _deposit_due_label(due_at: object) -> str:
+    """Format a deposit deadline timestamp, or "" when absent/invalid."""
+    try:
+        due = _local_datetime(due_at)
+    except (TypeError, ValueError, OverflowError):
+        return ""
+    return due.strftime("%d/%m/%Y às %H:%M")
+
+
+def _parse_deposit(data: dict[str, object]) -> dict[str, str]:
+    """Extract the deposit fields of an API appointment response.
+
+    Missing or invalid fields mean the backend does not report a deposit
+    yet; the caller then falls back to the simulated demo deposit instead
+    of failing the whole screen.
+    """
+    amount = data.get("deposit_amount_cents")
+    status = data.get("deposit_status")
+    if (
+        isinstance(amount, bool)
+        or not isinstance(amount, int)
+        or amount < 0
+        or not isinstance(status, str)
+        or status not in DEPOSIT_STATUS_LABELS
+    ):
+        return {}
+    copy_paste = data.get("deposit_pix_copy_paste")
+    provider = data.get("deposit_provider")
+    return {
+        "amount_display": _price_label(amount),
+        "status": status,
+        "status_label": DEPOSIT_STATUS_LABELS[status],
+        "due_label": _deposit_due_label(data.get("deposit_due_at")),
+        "copy_paste": copy_paste if isinstance(copy_paste, str) else "",
+        "provider": provider if isinstance(provider, str) else "",
+        "simulated": "true" if data.get("deposit_simulated") is True else "false",
+    }
+
+
+def _simulated_deposit(price_cents: int) -> dict[str, str]:
+    """Demo deposit used while the API does not return deposit fields.
+
+    No real charge exists: the amount follows the 30% default, the
+    deadline is 2 hours from now and the copy-paste code is clearly
+    marked as simulated. Used only for demonstration.
+    """
+    due = datetime.now(SAO_PAULO) + timedelta(minutes=DEPOSIT_DEADLINE_MINUTES)
+    return {
+        "amount_display": _price_label(_deposit_amount_cents(price_cents)),
+        "status": "pendente",
+        "status_label": DEPOSIT_STATUS_LABELS["pendente"],
+        "due_label": due.strftime("%d/%m/%Y às %H:%M"),
+        "copy_paste": (
+            "PIX SIMULADO — Talkia Time — demonstração, sem pagamento real"
+        ),
+        "provider": "simulado",
+        "simulated": "true",
+    }
 
 
 def _parse_public_salons(data: list[object]) -> list[PublicSalon] | None:
@@ -337,8 +403,32 @@ LATE_CANCELLATION_SECONDS = 8 * 3600
 CANCELLATION_POLICY = (
     "Cancelamento gratuito com 8 horas ou mais de antecedência. Com menos de "
     "8 horas, o cancelamento fica marcado como tardio, com taxa apenas "
-    "informativa de R$ 5,00. Nenhum pagamento é processado pelo BeautyTime."
+    "informativa de R$ 5,00. Nenhum pagamento é processado pelo Talkia Time."
 )
+# Sinal de reserva via Pix (ver docs/sinal-pix-e-lembretes.md). Estes valores
+# são o padrão de demonstração do frontend, usado quando a API ainda não
+# devolve a configuração do sinal; o valor oficial vem do backend (Xano),
+# que calcula o sinal por serviço/empresa e devolve na resposta da reserva.
+DEPOSIT_DEFAULT_PERCENT = 30
+DEPOSIT_DEADLINE_MINUTES = 120
+DEPOSIT_POLICY = (
+    "Para garantir o horário, é pedido um sinal de 30% do valor do serviço "
+    "via Pix, com prazo de 2 horas para pagar. Sem o pagamento no prazo, o "
+    "horário é liberado automaticamente. O sinal é parte do valor do "
+    "serviço e é descontado do total no dia do atendimento."
+)
+APPOINTMENT_STATUS_LABELS = {
+    "agendado": "Agendado",
+    "aguardando_sinal": "Aguardando sinal",
+    "liberado": "Liberado",
+    "cancelado": "Cancelado",
+}
+DEPOSIT_STATUS_LABELS = {
+    "pendente": "Sinal pendente",
+    "pago": "Sinal pago",
+    "isento": "Sem sinal",
+    "vencido": "Sinal vencido",
+}
 
 
 def _api_error(status: int, data: dict[str, object]) -> str:
@@ -494,6 +584,7 @@ def _form_page(
                         width="100%",
                     ),
                     footer,
+                    _legal_footer(),
                     align="stretch",
                     spacing="4",
                     width="100%",
@@ -515,12 +606,104 @@ def _brand() -> rx.Component:
     return brand()
 
 
+def _legal_footer() -> rx.Component:
+    """Rodapé com os links de LGPD, presente em todas as páginas públicas."""
+    return rx.flex(
+        rx.link(
+            "Termos de Uso",
+            href="/termos-de-uso",
+            color=COLORS["accent_text"],
+        ),
+        rx.text("·", color=COLORS["muted"]),
+        rx.link(
+            "Política de Privacidade",
+            href="/politica-de-privacidade",
+            color=COLORS["accent_text"],
+        ),
+        rx.text("·", color=COLORS["muted"]),
+        rx.link(
+            "Excluir minha conta",
+            href="/excluir-conta",
+            color=COLORS["accent_text"],
+        ),
+        justify="center",
+        wrap="wrap",
+        gap="3",
+        width="100%",
+    )
+
+
+def _consent_field() -> rx.Component:
+    """Checkbox de consentimento LGPD, obrigatório nos cadastros."""
+    return rx.flex(
+        rx.checkbox(
+            "",
+            checked=State.consent_accepted,
+            on_change=State.set_consent_accepted,
+            color_scheme="brown",
+            size="3",
+        ),
+        rx.text(
+            "Li e concordo com os ",
+            rx.link(
+                "Termos de Uso",
+                href="/termos-de-uso",
+                color=COLORS["accent_text"],
+            ),
+            " e a ",
+            rx.link(
+                "Política de Privacidade",
+                href="/politica-de-privacidade",
+                color=COLORS["accent_text"],
+            ),
+            " do Talkia Time.",
+            color=COLORS["muted"],
+            size="2",
+            line_height="1.6",
+        ),
+        align="start",
+        gap="3",
+        width="100%",
+    )
+
+
+def _reminder_opt_in_field(
+    checked: rx.Var[bool],
+    on_change: rx.EventHandler,
+) -> rx.Component:
+    """Checkbox de opt-in para lembretes no WhatsApp (um dia antes).
+
+    O WhatsApp é só lembrete: a confirmação do agendamento acontece no
+    app. Sem o aceite, nenhum lembrete é enviado.
+    """
+    return rx.flex(
+        rx.checkbox(
+            "",
+            checked=checked,
+            on_change=on_change,
+            color_scheme="brown",
+            size="3",
+        ),
+        rx.text(
+            "Quero receber um lembrete no WhatsApp um dia antes do "
+            "agendamento, no número cadastrado.",
+            color=COLORS["muted"],
+            size="2",
+            line_height="1.6",
+        ),
+        align="start",
+        gap="3",
+        width="100%",
+    )
+
+
 class State(rx.State):
     """Frontend state; credentials and the Xano token remain backend-only."""
 
     _auth_token: str = ""
 
     message: str = ""
+    consent_accepted: bool = False
     identifier_error: str = ""
     user_name: str = ""
     user_role: str = ""
@@ -602,6 +785,10 @@ class State(rx.State):
     booking_resume: bool = False
     booking_confirmed: bool = False
     booking_confirmation: dict[str, str] = {}
+    booking_reminder_opt_in: bool = True
+    signup_reminder_opt_in: bool = True
+    deposit_copy_notice: str = ""
+    deposit_simulating: bool = False
     client_appointments_loading: bool = False
     client_appointments_error: str = ""
     client_notice: str = ""
@@ -613,6 +800,10 @@ class State(rx.State):
     cancel_target_late: bool = False
     cancel_submitting: bool = False
     cancel_error: str = ""
+    delete_confirmed: bool = False
+    delete_account_loading: bool = False
+    delete_account_message: str = ""
+    delete_account_done: bool = False
     salons_search: str = ""
     salons_service: str = ""
     salons: list[PublicSalon] = []
@@ -633,8 +824,83 @@ class State(rx.State):
     @rx.event
     def clear_message(self):
         self.message = ""
+        self.consent_accepted = False
         self.identifier_error = ""
         self.clipboard_notice = ""
+
+    @rx.event
+    def set_consent_accepted(self, checked: bool):
+        self.consent_accepted = checked
+
+    @rx.event
+    def set_booking_reminder_opt_in(self, checked: bool):
+        self.booking_reminder_opt_in = checked
+
+    @rx.event
+    def set_signup_reminder_opt_in(self, checked: bool):
+        self.signup_reminder_opt_in = checked
+
+    @rx.event
+    def set_delete_confirmed(self, checked: bool):
+        self.delete_confirmed = checked
+
+    @rx.event
+    def load_delete_account_page(self):
+        """Abre a tela de exclusão de conta; exige login."""
+        self.delete_confirmed = False
+        self.delete_account_loading = False
+        self.delete_account_message = ""
+        self.delete_account_done = False
+        if self.user_role == "":
+            return rx.redirect("/")
+
+    @rx.event
+    def request_delete_account(self):
+        """Exclui a própria conta via DELETE user/me (LGPD)."""
+        if self.delete_account_done:
+            return
+        if not self.delete_confirmed:
+            self.delete_account_message = (
+                "Marque a confirmação para excluir a sua conta."
+            )
+            return
+        if not self._auth_token or self.user_role == "":
+            self.delete_account_message = (
+                "Entre na sua conta antes de pedir a exclusão."
+            )
+            return
+        self.delete_account_loading = True
+        self.delete_account_message = ""
+        status, data = request_json(
+            "DELETE",
+            api_url("members_accounts", "user/me"),
+            token=self._auth_token,
+        )
+        self.delete_account_loading = False
+        if status == 404:
+            self.delete_account_message = (
+                "A exclusão de conta ainda não está ativa: o endpoint "
+                "DELETE user/me precisa ser criado no painel do Xano. "
+                "Veja xano/api/members_accounts/user/delete_account_DELETE.xs "
+                "e docs/deploy.md."
+            )
+            return
+        if status != 200:
+            self.delete_account_message = _api_error(status, data)
+            return
+        cancelled = data.get("cancelled_future_appointments", 0)
+        anonymized = data.get("anonymized_past_appointments", 0)
+        self.delete_account_done = True
+        self.delete_account_message = (
+            "Conta excluída. Seus dados pessoais foram apagados. "
+            f"Agendamentos futuros cancelados: {cancelled}. "
+            f"Agendamentos passados anonimizados: {anonymized}."
+        )
+        self._auth_token = ""
+        self.user_role = ""
+        self.user_name = ""
+        self.company_name = ""
+        self.company_identifier = ""
 
     def _set_session_from_identity(
         self,
@@ -658,6 +924,12 @@ class State(rx.State):
         self._auth_token = token
         self.user_name = str(identity.get("name") or fallback_name)
         self.user_role = role
+        # A preferência de lembrete salva na conta passa a ser o valor
+        # inicial do opt-in no agendamento.
+        opt_in = identity.get("whatsapp_reminder_opt_in")
+        if isinstance(opt_in, bool):
+            self.booking_reminder_opt_in = opt_in
+            self.signup_reminder_opt_in = opt_in
         self.message = ""
         return True
 
@@ -706,6 +978,12 @@ class State(rx.State):
         if not name or not email or not phone or not password:
             self.message = "Preencha todos os campos."
             return
+        if not self.consent_accepted:
+            self.message = (
+                "Para criar a conta, leia e aceite os Termos de Uso e a "
+                "Política de Privacidade."
+            )
+            return
 
         status, data = request_json(
             "POST",
@@ -715,6 +993,8 @@ class State(rx.State):
                 "email": email,
                 "phone": phone,
                 "password": password,
+                "consent_accepted": True,
+                "whatsapp_reminder_opt_in": self.signup_reminder_opt_in,
             },
         )
         if status not in (200, 201):
@@ -780,6 +1060,12 @@ class State(rx.State):
         if not name or not email or not password or not company_name or not identifier:
             self.message = "Preencha todos os campos obrigatórios."
             return
+        if not self.consent_accepted:
+            self.message = (
+                "Para criar a empresa e a conta, leia e aceite os Termos de "
+                "Uso e a Política de Privacidade."
+            )
+            return
         if not 3 <= len(identifier) <= 40 or not IDENTIFIER_PATTERN.fullmatch(
             identifier
         ):
@@ -795,6 +1081,7 @@ class State(rx.State):
             "public_identifier": identifier,
             "description": form_data.get("description", "").strip(),
             "location": form_data.get("location", "").strip(),
+            "consent_accepted": True,
         }
         status, data = request_json(
             "POST",
@@ -866,6 +1153,11 @@ class State(rx.State):
         self.client_upcoming = []
         self.client_past = []
         self.client_notice = ""
+        self.consent_accepted = False
+        self.delete_confirmed = False
+        self.delete_account_loading = False
+        self.delete_account_message = ""
+        self.delete_account_done = False
         self._reset_booking("")
         self.message = ""
         return rx.redirect("/")
@@ -1669,16 +1961,19 @@ class State(rx.State):
                     "A API retornou um horário de agendamento inválido."
                 )
                 return
+            deposit = _parse_deposit(item)
             items.append(
                 {
                     **item,
                     "start_label": start_label,
                     "end_label": end_label,
-                    "status_label": (
-                        "Agendado"
-                        if item["status"] == "agendado"
-                        else "Cancelado"
+                    "status_label": APPOINTMENT_STATUS_LABELS.get(
+                        item["status"], "Agendado"
                     ),
+                    "deposit_status": deposit.get("status", ""),
+                    "deposit_status_label": deposit.get("status_label", ""),
+                    "deposit_amount_display": deposit.get("amount_display", ""),
+                    "deposit_due_label": deposit.get("due_label", ""),
                 }
             )
         self.agenda_items = items
@@ -1990,6 +2285,8 @@ class State(rx.State):
         self.booking_confirmed = False
         self.booking_confirmation = {}
         self.booking_submitting = False
+        self.deposit_copy_notice = ""
+        self.deposit_simulating = False
         self._clear_booking_service()
 
     def _clear_booking_service(self):
@@ -2285,6 +2582,7 @@ class State(rx.State):
                 else int(self.booking_professional_id)
             ),
             "starts_at": self.booking_slot_start,
+            "whatsapp_reminder_opt_in": self.booking_reminder_opt_in,
         }
         status, data = request_json(
             "POST",
@@ -2330,15 +2628,136 @@ class State(rx.State):
             ),
             "",
         )
+        # Sinal de reserva via Pix: usa os campos devolvidos pela API; se
+        # a API ainda não os devolver, usa o sinal simulado de demonstração
+        # (30% do preço, prazo de 2h), claramente marcado como simulação.
+        deposit = _parse_deposit(data)
+        deposit_from_api = bool(deposit)
+        if not deposit:
+            deposit = _simulated_deposit(price)
+        appointment_id = data.get("id")
         self.booking_confirmation = {
+            "appointment_id": (
+                str(appointment_id)
+                if isinstance(appointment_id, int) and not isinstance(appointment_id, bool)
+                else ""
+            ),
             "company_name": str(data.get("company_name") or self.public_company_name),
             "service_name": str(data.get("service_name", "")),
             "professional_name": professional_name,
             "start_label": start.strftime("%d/%m/%Y às %H:%M"),
             "duration_display": _duration_label(duration),
             "price_display": _price_label(price),
+            "appointment_status": (
+                "aguardando_sinal"
+                if deposit["status"] == "pendente"
+                else str(data.get("status", "agendado"))
+            ),
+            "deposit_amount_display": deposit["amount_display"],
+            "deposit_status": deposit["status"],
+            "deposit_status_label": deposit["status_label"],
+            "deposit_due_label": deposit["due_label"],
+            "deposit_copy_paste": deposit["copy_paste"],
+            "deposit_simulated": deposit["simulated"],
+            "deposit_from_api": "true" if deposit_from_api else "false",
+            "reminder_opt_in": "true" if self.booking_reminder_opt_in else "false",
         }
         self.booking_confirmed = True
+
+    @rx.event
+    def copy_deposit_code(self):
+        """Copy the Pix copy-paste code of the confirmed booking."""
+        code = self.booking_confirmation.get("deposit_copy_paste", "")
+        self.deposit_copy_notice = ""
+        if not code:
+            self.deposit_copy_notice = (
+                "O código Pix não está disponível para este agendamento."
+            )
+            return
+        return rx.call_script(
+            "navigator.clipboard.writeText("
+            f"{json.dumps(code)}"
+            ").then(() => true).catch(() => false)",
+            callback=State.handle_deposit_copy_result,
+        )
+
+    @rx.event
+    def handle_deposit_copy_result(self, copied: bool):
+        self.deposit_copy_notice = (
+            "Código Pix copiado."
+            if copied
+            else "Não foi possível copiar. Selecione e copie o código exibido."
+        )
+
+    @rx.event
+    def copy_appointment_deposit_code(self, appointment_id: int):
+        """Copy the Pix copy-paste code of an appointment from the list."""
+        appointment = next(
+            (
+                item
+                for item in self.client_upcoming + self.client_past
+                if item["id"] == appointment_id
+            ),
+            None,
+        )
+        code = (appointment or {}).get("deposit_copy_paste", "")
+        self.deposit_copy_notice = ""
+        if not code:
+            self.deposit_copy_notice = (
+                "O código Pix não está disponível para este agendamento."
+            )
+            return
+        return rx.call_script(
+            "navigator.clipboard.writeText("
+            f"{json.dumps(code)}"
+            ").then(() => true).catch(() => false)",
+            callback=State.handle_deposit_copy_result,
+        )
+
+    @rx.event
+    def simulate_deposit_payment(self):
+        """Simulate the Pix deposit payment (demo mode only).
+
+        With the new backend and a simulated provider, confirms through
+        the Xano simulation endpoint. With the old backend (local demo
+        deposit), updates only the local state. Never used with a real
+        Pix provider.
+        """
+        if self.booking_confirmation.get("deposit_simulated") != "true":
+            return
+        if self.booking_confirmation.get("deposit_status") != "pendente":
+            return
+        self.deposit_simulating = True
+        self.deposit_copy_notice = ""
+        yield
+        if self.booking_confirmation.get("deposit_from_api") == "true":
+            appointment_id = self.booking_confirmation.get("appointment_id", "")
+            status, _data = request_json(
+                "POST",
+                api_url(
+                    "agenda",
+                    f"client/appointments/{appointment_id}/deposit/simulate",
+                ),
+                token=self._auth_token,
+            )
+            self.deposit_simulating = False
+            if status != 200:
+                self.deposit_copy_notice = (
+                    "A simulação não foi confirmada pela API. O sinal "
+                    "continua pendente — confira em Meus agendamentos."
+                )
+                return
+        else:
+            self.deposit_simulating = False
+        self.booking_confirmation = {
+            **self.booking_confirmation,
+            "appointment_status": "agendado",
+            "deposit_status": "pago",
+            "deposit_status_label": DEPOSIT_STATUS_LABELS["pago"],
+        }
+        self.deposit_copy_notice = (
+            "Sinal confirmado (simulação). Seu horário está garantido."
+        )
 
     @rx.event
     def new_booking(self):
@@ -2435,6 +2854,7 @@ class State(rx.State):
                 if not isinstance(item, dict) or isinstance(item.get("id"), bool):
                     raise ValueError
                 start = _local_datetime(item.get("starts_at"))
+                deposit = _parse_deposit(item)
                 appointment = {
                     "id": int(item["id"]),
                     "company_name": str(item["company_name"]),
@@ -2449,17 +2869,24 @@ class State(rx.State):
                     "starts_at": int(start.timestamp() * 1000),
                     "status": str(item["status"]),
                     "is_late_cancellation": bool(item.get("is_late_cancellation")),
+                    "deposit_status": deposit.get("status", ""),
+                    "deposit_status_label": deposit.get("status_label", ""),
+                    "deposit_amount_display": deposit.get("amount_display", ""),
+                    "deposit_due_label": deposit.get("due_label", ""),
+                    "deposit_copy_paste": deposit.get("copy_paste", ""),
+                    "deposit_simulated": deposit.get("simulated", "false"),
                 }
             except (KeyError, TypeError, ValueError, OverflowError):
                 self.client_appointments_error = (
                     "A API retornou um agendamento em formato inválido."
                 )
                 return
-            appointment["status_label"] = (
-                "Agendado" if appointment["status"] == "agendado" else "Cancelado"
+            appointment["status_label"] = APPOINTMENT_STATUS_LABELS.get(
+                appointment["status"], "Agendado"
             )
             appointment["can_cancel"] = (
-                appointment["status"] == "agendado" and start > now
+                appointment["status"] in ("agendado", "aguardando_sinal")
+                and start > now
             )
             (upcoming if start > now else past).append(appointment)
         upcoming.sort(key=lambda appointment: appointment["starts_at"])
@@ -2583,6 +3010,7 @@ def index() -> rx.Component:
                 href="/saloes",
                 width={"initial": "100%", "sm": "auto"},
             ),
+            _legal_footer(),
             align="center",
             spacing=PAGE_SECTION_GAP,
             width="100%",
@@ -2645,6 +3073,11 @@ def client_signup_page() -> rx.Component:
                 input_type="password",
                 placeholder="Mínimo de 8 caracteres",
                 min_length=8,
+            ),
+            _consent_field(),
+            _reminder_opt_in_field(
+                State.signup_reminder_opt_in,
+                State.set_signup_reminder_opt_in,
             ),
         ],
         State.client_signup,
@@ -2712,6 +3145,7 @@ def admin_signup_page() -> rx.Component:
                 placeholder="Conte um pouco sobre a empresa",
             ),
             _field("Localização (opcional)", "location", required=False),
+            _consent_field(),
         ],
         State.admin_signup,
         rx.link(
@@ -2767,6 +3201,22 @@ def _policy_callout() -> rx.Component:
     )
 
 
+def _appointment_status_badge(
+    appointment: rx.Var[dict[str, Any]],
+) -> rx.Component:
+    """Status badge: green when confirmed, gray while awaiting the deposit."""
+    return rx.cond(
+        appointment["status"] == "aguardando_sinal",
+        status_badge(
+            appointment["status_label"], False, neutral_when_inactive=True
+        ),
+        status_badge(
+            appointment["status_label"],
+            appointment["status"] == "agendado",
+        ),
+    )
+
+
 def _client_appointment_card(appointment: rx.Var[dict[str, Any]]) -> rx.Component:
     return _panel(
         rx.flex(
@@ -2787,10 +3237,7 @@ def _client_appointment_card(appointment: rx.Var[dict[str, Any]]) -> rx.Componen
                 flex="1",
                 min_width="0",
             ),
-            status_badge(
-                appointment["status_label"],
-                appointment["status"] == "agendado",
-            ),
+            _appointment_status_badge(appointment),
             direction={"initial": "column", "sm": "row"},
             align={"initial": "start", "sm": "center"},
             justify="between",
@@ -2805,6 +3252,46 @@ def _client_appointment_card(appointment: rx.Var[dict[str, Any]]) -> rx.Componen
         rx.text(
             f"{appointment['duration_display']} · {appointment['price_display']}",
             color=COLORS["muted"],
+        ),
+        rx.cond(
+            appointment["deposit_status"] != "",
+            rx.vstack(
+                rx.text(
+                    f"Sinal: {appointment['deposit_status_label']} · "
+                    f"{appointment['deposit_amount_display']}",
+                    color=COLORS["muted"],
+                ),
+                rx.cond(
+                    appointment["deposit_due_label"] != "",
+                    rx.text(
+                        f"Pagar até {appointment['deposit_due_label']}.",
+                        color=COLORS["muted"],
+                        size="2",
+                    ),
+                    rx.fragment(),
+                ),
+                rx.cond(
+                    appointment["deposit_status"] == "pendente",
+                    rx.cond(
+                        appointment["deposit_copy_paste"] != "",
+                        rx.button(
+                            "Copiar código Pix",
+                            on_click=State.copy_appointment_deposit_code(
+                                appointment["id"]
+                            ),
+                            style=BUTTON_STYLES["secondary"],
+                            width={"initial": "100%", "sm": "auto"},
+                            height="40px",
+                        ),
+                        rx.fragment(),
+                    ),
+                    rx.fragment(),
+                ),
+                align="stretch",
+                spacing="2",
+                width="100%",
+            ),
+            rx.fragment(),
         ),
         rx.cond(
             appointment["is_late_cancellation"],
@@ -2979,12 +3466,27 @@ def client_appointments_page() -> rx.Component:
                     href="/saloes",
                     color=COLORS["accent_text"],
                 ),
+                rx.link(
+                    "Excluir minha conta e meus dados",
+                    href="/excluir-conta",
+                    color=COLORS["accent_text"],
+                ),
                 _policy_callout(),
             ),
             rx.cond(
                 State.client_notice != "",
                 rx.callout(
                     State.client_notice,
+                    icon="info",
+                    style=CALLOUT_STYLES["success"],
+                    width="100%",
+                ),
+                rx.fragment(),
+            ),
+            rx.cond(
+                State.deposit_copy_notice != "",
+                rx.callout(
+                    State.deposit_copy_notice,
                     icon="info",
                     style=CALLOUT_STYLES["success"],
                     width="100%",
@@ -3020,6 +3522,7 @@ def client_appointments_page() -> rx.Component:
                 ),
             ),
             _cancel_dialog(),
+            _legal_footer(),
             align="stretch",
             spacing=PAGE_SECTION_GAP,
             width="100%",
@@ -3495,10 +3998,7 @@ def _agenda_card(appointment: rx.Var[dict[str, Any]]) -> rx.Component:
                     flex="1",
                     min_width="0",
                 ),
-                status_badge(
-                    appointment["status_label"],
-                    appointment["status"] == "agendado",
-                ),
+                _appointment_status_badge(appointment),
                 direction={"initial": "column", "sm": "row"},
                 align={"initial": "start", "sm": "center"},
                 justify="between",
@@ -3518,6 +4018,24 @@ def _agenda_card(appointment: rx.Var[dict[str, Any]]) -> rx.Component:
             rx.text(
                 f"Término: {appointment['end_label']}",
                 color=COLORS["muted"],
+            ),
+            rx.cond(
+                appointment["deposit_status"] != "",
+                rx.text(
+                    f"Sinal: {appointment['deposit_status_label']} · "
+                    f"{appointment['deposit_amount_display']}",
+                    color=COLORS["muted"],
+                ),
+                rx.fragment(),
+            ),
+            rx.cond(
+                appointment["deposit_due_label"] != "",
+                rx.text(
+                    f"Prazo do sinal: {appointment['deposit_due_label']}",
+                    color=COLORS["muted"],
+                    size="2",
+                ),
+                rx.fragment(),
             ),
             rx.cond(
                 appointment["is_late_cancellation"],
@@ -4231,6 +4749,12 @@ def admin_dashboard_page() -> rx.Component:
                 spacing="4",
                 width="100%",
             ),
+            rx.link(
+                "Excluir minha conta e meus dados",
+                href="/excluir-conta",
+                color=COLORS["accent_text"],
+            ),
+            _legal_footer(),
             align="stretch",
             spacing=PAGE_SECTION_GAP,
             width="100%",
@@ -4964,6 +5488,16 @@ def _booking_summary_step() -> rx.Component:
             ),
         ),
         _policy_callout(),
+        rx.callout(
+            DEPOSIT_POLICY,
+            icon="info",
+            style=CALLOUT_STYLES["info"],
+            width="100%",
+        ),
+        _reminder_opt_in_field(
+            State.booking_reminder_opt_in,
+            State.set_booking_reminder_opt_in,
+        ),
         rx.cond(
             State.client_signed_in,
             rx.button(
@@ -5011,11 +5545,115 @@ def _booking_summary_step() -> rx.Component:
     )
 
 
+def _deposit_panel() -> rx.Component:
+    """Pix deposit panel shown after a booking: amount, deadline, code."""
+    confirmation = State.booking_confirmation
+    return rx.cond(
+        confirmation["deposit_status"] == "isento",
+        rx.callout(
+            "Este agendamento não exige sinal de reserva.",
+            icon="info",
+            style=CALLOUT_STYLES["info"],
+            width="100%",
+        ),
+        _panel(
+            rx.heading("Sinal via Pix", size="4", color=COLORS["text"]),
+            rx.text(
+                f"{confirmation['deposit_amount_display']} · "
+                f"{confirmation['deposit_status_label']}",
+                weight="bold",
+                color=COLORS["text"],
+            ),
+            rx.cond(
+                confirmation["deposit_due_label"] != "",
+                rx.text(
+                    f"Pague até {confirmation['deposit_due_label']} para "
+                    "garantir o horário. Sem o pagamento no prazo, o horário "
+                    "é liberado automaticamente.",
+                    color=COLORS["muted"],
+                ),
+                rx.fragment(),
+            ),
+            rx.cond(
+                confirmation["deposit_copy_paste"] != "",
+                rx.vstack(
+                    rx.text(
+                        "Código Pix (copia e cola):",
+                        size="2",
+                        weight="bold",
+                        color=COLORS["text"],
+                    ),
+                    rx.text(
+                        confirmation["deposit_copy_paste"],
+                        size="2",
+                        color=COLORS["muted"],
+                        overflow_wrap="anywhere",
+                    ),
+                    rx.button(
+                        "Copiar código Pix",
+                        on_click=State.copy_deposit_code,
+                        style=BUTTON_STYLES["secondary"],
+                        width={"initial": "100%", "sm": "auto"},
+                        height="48px",
+                    ),
+                    align="stretch",
+                    spacing="2",
+                    width="100%",
+                ),
+                rx.fragment(),
+            ),
+            rx.cond(
+                confirmation["deposit_simulated"] == "true",
+                rx.callout(
+                    "Demonstração: nenhum pagamento real é processado. O QR "
+                    "Code do Pix aparece aqui quando o provedor Pix estiver "
+                    "configurado no salão.",
+                    icon="info",
+                    style=CALLOUT_STYLES["warning"],
+                    width="100%",
+                ),
+                rx.fragment(),
+            ),
+            rx.cond(
+                confirmation["deposit_status"] == "pendente",
+                rx.cond(
+                    confirmation["deposit_simulated"] == "true",
+                    rx.button(
+                        "Simular pagamento do sinal",
+                        on_click=State.simulate_deposit_payment,
+                        loading=State.deposit_simulating,
+                        width="100%",
+                        height="48px",
+                        background_color=COLORS["accent"],
+                        color=COLORS["surface"],
+                    ),
+                    rx.fragment(),
+                ),
+                rx.fragment(),
+            ),
+            rx.cond(
+                State.deposit_copy_notice != "",
+                rx.callout(
+                    State.deposit_copy_notice,
+                    icon="info",
+                    style=CALLOUT_STYLES["success"],
+                    width="100%",
+                ),
+                rx.fragment(),
+            ),
+        ),
+    )
+
+
 def _booking_confirmation() -> rx.Component:
     confirmation = State.booking_confirmation
     return rx.vstack(
         rx.callout(
-            "Agendamento confirmado!",
+            rx.cond(
+                confirmation["appointment_status"] == "aguardando_sinal",
+                "Agendamento criado — falta pagar o sinal!",
+                "Agendamento confirmado!",
+            ),
             icon="info",
             style=CALLOUT_STYLES["success"],
             width="100%",
@@ -5040,6 +5678,26 @@ def _booking_confirmation() -> rx.Component:
                 f"Duração: {confirmation['duration_display']} · "
                 f"Preço: {confirmation['price_display']}",
                 color=COLORS["muted"],
+            ),
+        ),
+        _deposit_panel(),
+        rx.cond(
+            confirmation["reminder_opt_in"] == "true",
+            rx.callout(
+                "Você receberá um lembrete no WhatsApp um dia antes do "
+                "agendamento, no número cadastrado. A confirmação deste "
+                "agendamento fica aqui no app.",
+                icon="info",
+                style=CALLOUT_STYLES["info"],
+                width="100%",
+            ),
+            rx.callout(
+                "Você optou por não receber o lembrete no WhatsApp. A "
+                "confirmação deste agendamento fica aqui no app, em "
+                "Meus agendamentos.",
+                icon="info",
+                style=CALLOUT_STYLES["info"],
+                width="100%",
             ),
         ),
         _policy_callout(),
@@ -5190,6 +5848,7 @@ def public_company_page() -> rx.Component:
                 ),
                 style={**PANEL_STYLE, "max_width": MAX_WIDTHS["client"]},
             ),
+            _legal_footer(),
             align="center",
             spacing=PAGE_SECTION_GAP,
             width="100%",
@@ -5201,11 +5860,125 @@ def public_company_page() -> rx.Component:
     )
 
 
+def delete_account_page() -> rx.Component:
+    """Tela 'Excluir minha conta' (LGPD): confirmação e exclusão."""
+    return rx.box(
+        rx.vstack(
+            rx.link(_brand(), href="/", underline="none"),
+            rx.box(
+                rx.vstack(
+                    rx.heading(
+                        "Excluir minha conta",
+                        size={"initial": "6", "sm": "7"},
+                        color=COLORS["text"],
+                    ),
+                    rx.cond(
+                        State.delete_account_done,
+                        rx.vstack(
+                            rx.text(
+                                State.delete_account_message,
+                                color=COLORS["muted"],
+                                line_height="1.6",
+                            ),
+                            rx.link(
+                                "Voltar para a página inicial",
+                                href="/",
+                                color=COLORS["accent_text"],
+                            ),
+                            align="stretch",
+                            spacing="3",
+                            width="100%",
+                        ),
+                        rx.vstack(
+                            rx.text(
+                                "A exclusão apaga os seus dados pessoais (nome, "
+                                "e-mail, telefone e senha) e encerra o seu login "
+                                "imediatamente. Ela é irreversível.",
+                                color=COLORS["muted"],
+                                line_height="1.6",
+                            ),
+                            rx.text(
+                                "Se você é cliente, os seus agendamentos futuros "
+                                "serão cancelados e os horários voltarão a ficar "
+                                "livres. Os agendamentos passados serão "
+                                "anonimizados: o salão continua vendo o "
+                                "agendamento, mas sem saber que foi você.",
+                                color=COLORS["muted"],
+                                line_height="1.6",
+                            ),
+                            rx.text(
+                                "Se você administra um salão, somente a sua conta "
+                                "pessoal será excluída. O salão, os serviços, os "
+                                "profissionais e os agendamentos serão "
+                                "preservados, e o salão ficará sem administrador "
+                                "até que a equipe do Talkia Time indique outra "
+                                "pessoa.",
+                                color=COLORS["muted"],
+                                line_height="1.6",
+                            ),
+                            rx.flex(
+                                rx.checkbox(
+                                    "",
+                                    checked=State.delete_confirmed,
+                                    on_change=State.set_delete_confirmed,
+                                    color_scheme="brown",
+                                    size="3",
+                                ),
+                                rx.text(
+                                    "Entendi que a exclusão é irreversível e "
+                                    "quero excluir a minha conta e os meus dados.",
+                                    color=COLORS["muted"],
+                                    size="2",
+                                    line_height="1.6",
+                                ),
+                                align="start",
+                                gap="3",
+                                width="100%",
+                            ),
+                            error_callout(State.delete_account_message),
+                            rx.button(
+                                "Excluir minha conta e meus dados",
+                                on_click=State.request_delete_account,
+                                disabled=State.delete_account_loading,
+                                width="100%",
+                                size="3",
+                                height="48px",
+                                background_color=COLORS["error"],
+                                color=COLORS["surface"],
+                            ),
+                            rx.link(
+                                "Voltar para Meus agendamentos",
+                                href="/meus-agendamentos",
+                                color=COLORS["accent_text"],
+                            ),
+                            align="stretch",
+                            spacing="4",
+                            width="100%",
+                        ),
+                    ),
+                    align="stretch",
+                    spacing="4",
+                    width="100%",
+                ),
+                style=CARD_STYLE,
+            ),
+            _legal_footer(),
+            align="center",
+            spacing=PAGE_SECTION_GAP,
+            width="100%",
+            max_width=MAX_WIDTHS["auth"],
+        ),
+        display="flex",
+        justify_content="center",
+        style=PAGE_STYLE,
+    )
+
+
 app = rx.App(
     stylesheets=[FONT_STYLESHEET],
     style=GLOBAL_STYLES,
 )
-app.add_page(index, route="/", title="BeautyTime")
+app.add_page(index, route="/", title="Talkia Time")
 app.add_page(
     client_signup_page,
     route="/clientes/cadastro",
@@ -5283,6 +6056,22 @@ app.add_page(
     route="/agendar/[identificador]",
     title="Página pública da empresa",
     on_load=State.load_public_company,
+)
+app.add_page(
+    termos_page,
+    route="/termos-de-uso",
+    title="Termos de Uso — Talkia Time",
+)
+app.add_page(
+    privacidade_page,
+    route="/politica-de-privacidade",
+    title="Política de Privacidade — Talkia Time",
+)
+app.add_page(
+    delete_account_page,
+    route="/excluir-conta",
+    title="Excluir minha conta — Talkia Time",
+    on_load=State.load_delete_account_page,
 )
 app.add_page(
     platform_login_page,
