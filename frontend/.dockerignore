@@ -1,0 +1,11 @@
+# Não entra na imagem Docker do frontend.
+.venv/
+.web/
+__pycache__/
+*.pyc
+.env
+node_modules/
+reflex.log
+.states/
+*.db
+assets/external/
