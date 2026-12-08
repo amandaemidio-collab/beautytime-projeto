@@ -126,9 +126,12 @@ def termos_page() -> rx.Component:
                     "Os horários exibidos são os horários realmente livres. O "
                     "agendamento é confirmado na tela, com serviço, data, horário, "
                     "salão, profissional, duração e preço.",
-                    "Cancelamento gratuito com 8 horas ou mais de antecedência. "
-                    "Com menos de 8 horas, o cancelamento é registrado como tardio "
-                    "e pode haver cobrança de taxa informativa de R$ 5,00 pelo "
+                    "Os prazos de remarcação e de cancelamento são definidos "
+                    "por cada salão nas configurações da empresa e são "
+                    "exibidos no agendamento e em Meus agendamentos. "
+                    "Cancelamento dentro do prazo definido pelo salão é "
+                    "gratuito. Fora dele, o cancelamento é registrado como "
+                    "tardio e pode haver taxa informativa definida pelo "
                     "salão. O Talkia Time não cobra nem processa essa taxa.",
                 ],
             ),

@@ -202,6 +202,57 @@ def _signup(
 # Formatação das respostas (mesmo formato que o Xano devolve)
 # ----------------------------------------------------------------------
 
+# Regras de remarcação/cancelamento por empresa (decisão da Amanda,
+# 08/12/2026): cada negócio define os próprios prazos nas configurações.
+# Estes são só os padrões, usados quando a empresa ainda não configurou
+# (ou quando o backend não devolve os campos, ex.: modo Xano).
+DEFAULT_RESCHEDULE_MIN_HOURS = 8
+DEFAULT_CANCEL_MIN_HOURS = 8
+DEFAULT_LATE_CANCEL_FEE_CENTS = 500
+MAX_POLICY_HOURS = 720
+
+_POLICY_FIELDS = (
+    "reschedule_min_hours", "cancel_min_hours", "late_cancel_fee_cents",
+)
+
+
+def _policy_int(acc: dict, field: str, default: int) -> int:
+    value = acc.get(field) if isinstance(acc, dict) else None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return default
+    return value
+
+
+def _validate_company_settings(
+    payload: dict | None,
+) -> tuple[dict | None, str]:
+    """Valida os campos de política da empresa (PATCH admin/company).
+
+    Devolve ``(campos_limpos, "")`` ou ``(None, mensagem_de_erro)``.
+    Só os três campos de política são aceitos; qualquer outro é ignorado.
+    """
+    if not isinstance(payload, dict):
+        return None, "Dados inválidos."
+    clean: dict[str, int] = {}
+    for field in ("reschedule_min_hours", "cancel_min_hours"):
+        if field not in payload:
+            continue
+        value = payload.get(field)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None, "Os prazos devem ser números inteiros de horas."
+        if value < 0 or value > MAX_POLICY_HOURS:
+            return None, "Os prazos devem ficar entre 0 e 720 horas."
+        clean[field] = value
+    if "late_cancel_fee_cents" in payload:
+        value = payload.get("late_cancel_fee_cents")
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return None, "A taxa de cancelamento tardio deve ser zero ou maior."
+        clean["late_cancel_fee_cents"] = value
+    if not clean:
+        return None, "Nenhuma configuração foi informada."
+    return clean, ""
+
+
 def _appointment_view(row: dict, account: dict | None = None) -> dict:
     professional = row.get("professionals") or {}
     acc = account or row.get("accounts") or {}
@@ -223,6 +274,12 @@ def _appointment_view(row: dict, account: dict | None = None) -> dict:
         "company_name": acc.get("name", "") if isinstance(acc, dict) else "",
         "public_identifier": acc.get("public_identifier", "")
         if isinstance(acc, dict) else "",
+        "reschedule_min_hours": _policy_int(
+            acc, "reschedule_min_hours", DEFAULT_RESCHEDULE_MIN_HOURS),
+        "cancel_min_hours": _policy_int(
+            acc, "cancel_min_hours", DEFAULT_CANCEL_MIN_HOURS),
+        "late_cancel_fee_cents": _policy_int(
+            acc, "late_cancel_fee_cents", DEFAULT_LATE_CANCEL_FEE_CENTS),
         "deposit_amount_cents": row.get("deposit_amount_cents", 0),
         "deposit_status": row.get("deposit_status", "isento"),
         "deposit_due_at": row.get("deposit_due_at"),
@@ -237,7 +294,9 @@ def _client_appointments(token: str) -> tuple[int, object]:
         "GET", "appointments",
         token=token,
         params={
-            "select": "*,accounts(name,public_identifier),professionals(name)",
+            "select": "*,accounts(name,public_identifier,"
+                      "reschedule_min_hours,cancel_min_hours,"
+                      "late_cancel_fee_cents),professionals(name)",
             "client_id": "eq." + _user_id(token),
             "order": "starts_at.asc",
         },
@@ -344,13 +403,47 @@ def supabase_request(
             and method == "GET":
         identifier = str(query.get("public_identifier", [""])[0])
         status, data = _rest("GET", "accounts", params={
-            "select": "name,public_identifier",
+            "select": "name,public_identifier,description,location,"
+                      "reschedule_min_hours,cancel_min_hours,"
+                      "late_cancel_fee_cents",
             "public_identifier": f"eq.{identifier.lower()}",
             "limit": "1",
         })
         if status != 200 or not isinstance(data, list) or not data:
             return 404, {"message": "Company not found."}
         return 200, data[0]
+
+    # ------------- configurações da empresa (dono logado) -------------
+    if group == "members_accounts" and parts == ["admin", "company"] \
+            and method in ("GET", "PATCH"):
+        if not token:
+            return 401, {"message": "Invalid login credentials."}
+        status, identity = _identity(token)
+        if status != 200:
+            return status, identity
+        if identity.get("role") != "admin":
+            return 403, {"message": "Apenas o dono da empresa."}
+        account_id = identity["account_id"]
+        if method == "GET":
+            status, data = _rest("GET", "accounts", token=token, params={
+                "select": "name,public_identifier,description,location,"
+                          "reschedule_min_hours,cancel_min_hours,"
+                          "late_cancel_fee_cents",
+                "id": f"eq.{account_id}",
+                "limit": "1",
+            })
+            if status != 200 or not isinstance(data, list) or not data:
+                return 404, {"message": "Company not found."}
+            return 200, data[0]
+        clean, error = _validate_company_settings(payload)
+        if clean is None:
+            return 400, {"message": error}
+        status, data = _rest("PATCH", "accounts", clean, token,
+                             params={"id": f"eq.{account_id}"},
+                             prefer="return=representation")
+        if status == 200 and isinstance(data, list) and data:
+            return 200, data[0]
+        return status, data
 
     if group == "members_accounts" and parts == ["public", "accounts"] \
             and method == "GET":
@@ -649,6 +742,29 @@ def supabase_request(
             "p_appointment_id": int(parts[2]),
             "p_confirm_late": bool((payload or {}).get(
                 "confirm_late_cancellation", False)),
+        }, token)
+
+    if group == "agenda" and len(parts) == 4 \
+            and parts[:2] == ["client", "appointments"] \
+            and parts[3] == "reschedule" and method == "PATCH":
+        # Remarcação: o prazo mínimo é o `reschedule_min_hours` da
+        # empresa (padrão 8h), aplicado no backend por
+        # bt_reschedule_appointment.
+        if not token:
+            return 401, {"message": "Invalid login credentials."}
+        return _rpc("bt_reschedule_appointment", {
+            "p_appointment_id": int(parts[2]),
+            "p_starts_at": (payload or {}).get("starts_at"),
+        }, token)
+
+    if group == "agenda" and len(parts) == 4 \
+            and parts[:2] == ["admin", "appointments"] \
+            and parts[3] == "no-show" and method == "POST":
+        # Marcar falta (Talkia Time v3): só o dono, via bt_mark_no_show.
+        if not token:
+            return 401, {"message": "Invalid login credentials."}
+        return _rpc("bt_mark_no_show", {
+            "p_appointment_id": int(parts[2]),
         }, token)
 
     if group == "agenda" and len(parts) == 4 \

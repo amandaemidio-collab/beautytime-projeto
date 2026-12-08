@@ -1,5 +1,7 @@
 """Talkia Time booking, account, and public-company pages."""
 
+import base64
+import io
 import json
 import math
 import re
@@ -9,6 +11,7 @@ from typing import Any, TypedDict
 from urllib.parse import unquote, urlencode
 
 import reflex as rx
+import segno
 
 from frontend.api_client import request_json, request_json_list
 from frontend.api_config import api_url
@@ -97,6 +100,19 @@ class AdminDashboard(TypedDict):
     cancellation_display: str
     top_services: list[AdminDashboardService]
     upcoming_today: list[AdminDashboardAppointment]
+    # Talkia Time v3: mesma fonte das listas (bt_owner_dashboard).
+    occupancy_display: str
+    free_hours_display: str
+    revenue_expected_display: str
+    revenue_realized_display: str
+    no_shows_30d: int
+    cancellations_30d: int
+    late_cancellations_30d: int
+    expired_deposits_30d: int
+    new_clients_30d: int
+    returning_clients_30d: int
+    revenue_by_service: list[dict[str, Any]]
+    revenue_by_professional: list[dict[str, Any]]
 
 
 def _empty_admin_dashboard() -> AdminDashboard:
@@ -107,7 +123,78 @@ def _empty_admin_dashboard() -> AdminDashboard:
         "cancellation_display": "0%",
         "top_services": [],
         "upcoming_today": [],
+        "occupancy_display": "0%",
+        "free_hours_display": "0 min livres",
+        "revenue_expected_display": _price_label(0),
+        "revenue_realized_display": _price_label(0),
+        "no_shows_30d": 0,
+        "cancellations_30d": 0,
+        "late_cancellations_30d": 0,
+        "expired_deposits_30d": 0,
+        "new_clients_30d": 0,
+        "returning_clients_30d": 0,
+        "revenue_by_service": [],
+        "revenue_by_professional": [],
     }
+
+
+def _dashboard_int(data: dict[str, object], key: str) -> int:
+    """Inteiro não negativo de uma chave opcional do dashboard (0 se ausente)."""
+    value = data.get(key)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 0
+    return value
+
+
+def _dashboard_ratio(data: dict[str, object], key: str) -> float:
+    """Fração 0..1 de uma chave opcional do dashboard (0 se ausente)."""
+    value = data.get(key)
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+    ):
+        return 0.0
+    return min(max(float(value), 0.0), 1.0)
+
+
+def _free_minutes_label(minutes: int) -> str:
+    hours, remainder = divmod(minutes, 60)
+    if not hours:
+        return f"{remainder} min livres"
+    if not remainder:
+        return f"{hours}h livres"
+    return f"{hours}h {remainder}min livres"
+
+
+def _parse_dashboard_revenue(
+    items: object, name_key: str
+) -> list[dict[str, Any]]:
+    """Faturamento por serviço/profissional (30 dias) do dashboard."""
+    parsed: list[dict[str, Any]] = []
+    if not isinstance(items, list):
+        return parsed
+    for item in items:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get(name_key), str)
+            or not item[name_key].strip()
+            or isinstance(item.get("revenue_cents"), bool)
+            or not isinstance(item.get("revenue_cents"), int)
+            or item["revenue_cents"] < 0
+            or isinstance(item.get("appointment_count"), bool)
+            or not isinstance(item.get("appointment_count"), int)
+            or item["appointment_count"] < 0
+        ):
+            continue
+        parsed.append(
+            {
+                name_key: item[name_key].strip(),
+                "revenue_display": _price_label(item["revenue_cents"]),
+                "appointment_count": item["appointment_count"],
+            }
+        )
+    return parsed[:5]
 
 
 def _duration_label(minutes: int) -> str:
@@ -182,6 +269,19 @@ def _simulated_deposit(price_cents: int) -> dict[str, str]:
         "provider": "simulado",
         "simulated": "true",
     }
+
+
+def _qr_data_uri(link: str) -> str:
+    """QR code do link público como data URI SVG, gerado localmente."""
+    try:
+        qr = segno.make(link, error="m")
+        buffer = io.BytesIO()
+        qr.save(buffer, kind="svg", scale=4, border=1)
+        return "data:image/svg+xml;base64," + base64.b64encode(
+            buffer.getvalue()
+        ).decode("ascii")
+    except Exception:
+        return ""
 
 
 def _parse_public_salons(data: list[object]) -> list[PublicSalon] | None:
@@ -376,6 +476,7 @@ def _parse_admin_dashboard(
         )
 
     parsed_appointments.sort(key=lambda item: item[0])
+    occupancy = _dashboard_ratio(data, "occupancy_today")
     return {
         "appointments_today": appointments_today,
         "appointments_week": appointments_week,
@@ -387,6 +488,30 @@ def _parse_admin_dashboard(
         "upcoming_today": [
             item for _, item in parsed_appointments[:5]
         ],
+        "occupancy_display": f"{occupancy * 100:.0f}%",
+        "free_hours_display": _free_minutes_label(
+            _dashboard_int(data, "free_minutes_today")
+        ),
+        "revenue_expected_display": _price_label(
+            _dashboard_int(data, "revenue_expected_cents")
+        ),
+        "revenue_realized_display": _price_label(
+            _dashboard_int(data, "revenue_realized_cents")
+        ),
+        "no_shows_30d": _dashboard_int(data, "no_shows_30d"),
+        "cancellations_30d": _dashboard_int(data, "cancellations_30d"),
+        "late_cancellations_30d": _dashboard_int(
+            data, "late_cancellations_30d"
+        ),
+        "expired_deposits_30d": _dashboard_int(data, "expired_deposits_30d"),
+        "new_clients_30d": _dashboard_int(data, "new_clients_30d"),
+        "returning_clients_30d": _dashboard_int(data, "returning_clients_30d"),
+        "revenue_by_service": _parse_dashboard_revenue(
+            data.get("revenue_by_service"), "service_name"
+        ),
+        "revenue_by_professional": _parse_dashboard_revenue(
+            data.get("revenue_by_professional"), "professional_name"
+        ),
     }
 
 
@@ -399,11 +524,78 @@ IDENTIFIER_FORMAT_ERROR = (
     "sem começar ou terminar com hífen."
 )
 BOOKING_WINDOW_DAYS = 30
-LATE_CANCELLATION_SECONDS = 8 * 3600
-CANCELLATION_POLICY = (
-    "Cancelamento gratuito com 8 horas ou mais de antecedência. Com menos de "
-    "8 horas, o cancelamento fica marcado como tardio, com taxa apenas "
-    "informativa de R$ 5,00. Nenhum pagamento é processado pelo Talkia Time."
+# Regras de remarcação/cancelamento POR EMPRESA (decisão da Amanda,
+# 08/12/2026): cada negócio define os próprios prazos e a taxa
+# informativa nas configurações da empresa. Os valores abaixo são só os
+# PADRÕES, usados enquanto a empresa não configurou nada (ou quando o
+# backend não devolve os campos, ex.: modo Xano) — com eles, o
+# comportamento é exatamente o histórico da plataforma.
+DEFAULT_RESCHEDULE_MIN_HOURS = 8
+DEFAULT_CANCEL_MIN_HOURS = 8
+DEFAULT_LATE_CANCEL_FEE_CENTS = 500
+LATE_CANCELLATION_SECONDS = DEFAULT_CANCEL_MIN_HOURS * 3600
+
+
+def _policy_hours(item: dict, field: str, default: int) -> int:
+    """Lê um campo de política (horas/centavos) com padrão seguro."""
+    value = item.get(field) if isinstance(item, dict) else None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return default
+    return value
+
+
+def _hours_phrase(hours: int) -> str:
+    return "1 hora" if hours == 1 else f"{hours} horas"
+
+
+def cancellation_policy_text(cancel_hours: int, fee_cents: int) -> str:
+    """Política de cancelamento com os valores DA EMPRESA."""
+    if cancel_hours <= 0:
+        return (
+            "Você pode cancelar gratuitamente a qualquer momento antes "
+            "do início. Nenhum pagamento é processado pelo Talkia Time."
+        )
+    hours = _hours_phrase(cancel_hours)
+    fee_part = (
+        f", com taxa apenas informativa de {_price_label(fee_cents)}"
+        if fee_cents > 0
+        else ", sem taxa"
+    )
+    return (
+        f"Cancelamento gratuito com {hours} ou mais de antecedência. "
+        f"Com menos de {hours}, o cancelamento fica marcado como "
+        f"tardio{fee_part}. Nenhum pagamento é processado pelo "
+        "Talkia Time."
+    )
+
+
+def reschedule_policy_text(reschedule_hours: int) -> str:
+    """Política de remarcação com o prazo DA EMPRESA."""
+    if reschedule_hours <= 0:
+        return (
+            "Você pode remarcar pelo app a qualquer momento antes do "
+            "início. O sinal já combinado não muda."
+        )
+    hours = _hours_phrase(reschedule_hours)
+    return (
+        f"Remarcar é gratuito com {hours} ou mais de antecedência. "
+        f"Com menos de {hours} para o início, a remarcação pelo app "
+        "não é permitida: fale com o salão. O sinal já combinado "
+        "não muda."
+    )
+
+
+# Textos com os valores padrão (empresa que ainda não configurou).
+CANCELLATION_POLICY = cancellation_policy_text(
+    DEFAULT_CANCEL_MIN_HOURS, DEFAULT_LATE_CANCEL_FEE_CENTS
+)
+RESCHEDULE_POLICY = reschedule_policy_text(DEFAULT_RESCHEDULE_MIN_HOURS)
+# Em "Meus agendamentos" a cliente pode ter reservas em vários salões,
+# cada um com a sua regra: o aviso da página é neutro e a regra de cada
+# salão aparece no cartão e nos diálogos daquele agendamento.
+CLIENT_POLICY_NOTE = (
+    "As regras de remarcação e cancelamento são definidas por cada "
+    "salão e aparecem em cada agendamento abaixo."
 )
 # Sinal de reserva via Pix (ver docs/sinal-pix-e-lembretes.md). Estes valores
 # são o padrão de demonstração do frontend, usado quando a API ainda não
@@ -422,7 +614,26 @@ APPOINTMENT_STATUS_LABELS = {
     "aguardando_sinal": "Aguardando sinal",
     "liberado": "Liberado",
     "cancelado": "Cancelado",
+    "falta": "Falta",
 }
+PUBLIC_SITE_BASE = "https://talkiatime.onrender.com"
+DIRECT_BOOKING_PARAM = "direto"
+
+
+def _public_company_url(identifier: str) -> str:
+    """Link da vitrine (página pública) de uma empresa."""
+    return f"{PUBLIC_SITE_BASE}/agendar/{identifier}"
+
+
+def _direct_booking_url(identifier: str) -> str:
+    """Link direto de agendamento: abre a página pública já na reserva,
+    sem passar pela vitrine (pedido da Amanda, 08/12/2026)."""
+    return f"{_public_company_url(identifier)}?{DIRECT_BOOKING_PARAM}=1"
+
+
+def _direct_booking_requested(query_parameters: dict) -> bool:
+    """True quando a página pública foi aberta pelo link direto."""
+    return str(query_parameters.get(DIRECT_BOOKING_PARAM, "")) == "1"
 DEPOSIT_STATUS_LABELS = {
     "pendente": "Sinal pendente",
     "pago": "Sinal pago",
@@ -640,7 +851,7 @@ def _consent_field() -> rx.Component:
             "",
             checked=State.consent_accepted,
             on_change=State.set_consent_accepted,
-            color_scheme="brown",
+            color_scheme="green",
             size="3",
         ),
         rx.text(
@@ -681,7 +892,7 @@ def _reminder_opt_in_field(
             "",
             checked=checked,
             on_change=on_change,
-            color_scheme="brown",
+            color_scheme="green",
             size="3",
         ),
         rx.text(
@@ -716,9 +927,17 @@ class State(rx.State):
     public_link: str = ""
     clipboard_notice: str = ""
     public_company_name: str = ""
+    public_company_initial: str = ""
     public_company_identifier: str = ""
     public_company_message: str = ""
     public_company_found: bool = False
+    public_company_description: str = ""
+    public_company_location: str = ""
+    public_company_qr: str = ""
+    booking_policy_text: str = CANCELLATION_POLICY
+    public_professional_names: list[str] = []
+    vitrine_copy_notice: str = ""
+    direct_copy_notice: str = ""
     public_service_items: list[dict[str, Any]] = []
     public_services_loading: bool = False
     public_services_error: str = ""
@@ -726,6 +945,8 @@ class State(rx.State):
     services_loading: bool = False
     services_error: str = ""
     services_notice: str = ""
+    services_search: str = ""
+    services_sort: str = "name"
     editing_service_id: int = 0
     service_name: str = ""
     service_duration: str = ""
@@ -737,6 +958,8 @@ class State(rx.State):
     professionals_error: str = ""
     professionals_notice: str = ""
     professional_items: list[dict[str, Any]] = []
+    professionals_search: str = ""
+    professionals_sort: str = "name"
     professional_service_options: list[dict[str, Any]] = []
     editing_professional_id: int = 0
     professional_name: str = ""
@@ -760,6 +983,7 @@ class State(rx.State):
     agenda_professional_options: list[dict[str, str]] = []
     agenda_professional_id: str = "all"
     agenda_items: list[dict[str, Any]] = []
+    agenda_notice: str = ""
     booking_message: str = ""
     booking_identifier: str = ""
     booking_service_id: int = 0
@@ -783,6 +1007,7 @@ class State(rx.State):
     booking_slot_label: str = ""
     booking_submitting: bool = False
     booking_resume: bool = False
+    booking_direct: bool = False
     booking_confirmed: bool = False
     booking_confirmation: dict[str, str] = {}
     booking_reminder_opt_in: bool = True
@@ -798,8 +1023,28 @@ class State(rx.State):
     cancel_target_id: int = 0
     cancel_target_label: str = ""
     cancel_target_late: bool = False
+    cancel_target_min_hours: int = DEFAULT_CANCEL_MIN_HOURS
+    cancel_target_late_text: str = ""
+    cancel_target_free_text: str = ""
     cancel_submitting: bool = False
     cancel_error: str = ""
+    reschedule_dialog_open: bool = False
+    reschedule_target_id: int = 0
+    reschedule_target_label: str = ""
+    reschedule_target_policy: str = RESCHEDULE_POLICY
+    reschedule_target_min_hours: int = DEFAULT_RESCHEDULE_MIN_HOURS
+    reschedule_submitting: bool = False
+    reschedule_error: str = ""
+    settings_loading: bool = False
+    settings_saving: bool = False
+    settings_error: str = ""
+    settings_notice: str = ""
+    settings_reschedule_hours: str = str(DEFAULT_RESCHEDULE_MIN_HOURS)
+    settings_cancel_hours: str = str(DEFAULT_CANCEL_MIN_HOURS)
+    settings_late_fee: str = "5.00"
+    settings_reschedule_error: str = ""
+    settings_cancel_error: str = ""
+    settings_fee_error: str = ""
     delete_confirmed: bool = False
     delete_account_loading: bool = False
     delete_account_message: str = ""
@@ -820,6 +1065,40 @@ class State(rx.State):
             if option["id"] == self.booking_professional_id:
                 return option["name"]
         return ""
+
+    @rx.var
+    def filtered_service_items(self) -> list[dict[str, Any]]:
+        """Serviços filtrados por busca e ordenados (nome ou mais recentes)."""
+        items = list(self.service_items)
+        query = self.services_search.strip().lower()
+        if query:
+            items = [
+                item
+                for item in items
+                if query in str(item.get("name", "")).lower()
+            ]
+        if self.services_sort == "recent":
+            items.sort(key=lambda item: int(item.get("id", 0)), reverse=True)
+        else:
+            items.sort(key=lambda item: str(item.get("name", "")).lower())
+        return items
+
+    @rx.var
+    def filtered_professional_items(self) -> list[dict[str, Any]]:
+        """Profissionais filtrados por busca e ordenados (nome ou recentes)."""
+        items = list(self.professional_items)
+        query = self.professionals_search.strip().lower()
+        if query:
+            items = [
+                item
+                for item in items
+                if query in str(item.get("name", "")).lower()
+            ]
+        if self.professionals_sort == "recent":
+            items.sort(key=lambda item: int(item.get("id", 0)), reverse=True)
+        else:
+            items.sort(key=lambda item: str(item.get("name", "")).lower())
+        return items
 
     @rx.event
     def clear_message(self):
@@ -1235,6 +1514,261 @@ class State(rx.State):
             else "Não foi possível copiar. Selecione e copie o link exibido."
         )
 
+    @rx.var
+    def direct_public_link(self) -> str:
+        """Link direto de agendamento do painel do dono: mesma origem do
+        link público exibido, já caindo na reserva (?direto=1)."""
+        if not self.public_link:
+            return ""
+        return f"{self.public_link}?{DIRECT_BOOKING_PARAM}=1"
+
+    @rx.event
+    def copy_direct_public_link(self):
+        self.clipboard_notice = ""
+        if not self.direct_public_link:
+            self.clipboard_notice = (
+                "O link direto ainda não está disponível para cópia."
+            )
+            return
+        return rx.call_script(
+            "navigator.clipboard.writeText("
+            f"{json.dumps(self.direct_public_link)}"
+            ").then(() => true).catch(() => false)",
+            callback=State.handle_clipboard_result,
+        )
+
+    @rx.var
+    def vitrine_link(self) -> str:
+        if not self.public_company_identifier:
+            return ""
+        return _public_company_url(self.public_company_identifier)
+
+    @rx.var
+    def direct_booking_link(self) -> str:
+        if not self.public_company_identifier:
+            return ""
+        return _direct_booking_url(self.public_company_identifier)
+
+    @rx.event
+    def copy_vitrine_link(self):
+        self.vitrine_copy_notice = ""
+        if not self.vitrine_link:
+            return
+        return rx.call_script(
+            "navigator.clipboard.writeText("
+            f"{json.dumps(self.vitrine_link)}"
+            ").then(() => true).catch(() => false)",
+            callback=State.handle_vitrine_copy_result,
+        )
+
+    @rx.event
+    def handle_vitrine_copy_result(self, copied: bool):
+        self.vitrine_copy_notice = (
+            "Link copiado."
+            if copied
+            else "Não foi possível copiar o link."
+        )
+
+    @rx.event
+    def copy_direct_link(self):
+        self.direct_copy_notice = ""
+        if not self.direct_booking_link:
+            return
+        return rx.call_script(
+            "navigator.clipboard.writeText("
+            f"{json.dumps(self.direct_booking_link)}"
+            ").then(() => true).catch(() => false)",
+            callback=State.handle_direct_copy_result,
+        )
+
+    @rx.event
+    def handle_direct_copy_result(self, copied: bool):
+        self.direct_copy_notice = (
+            "Link direto copiado."
+            if copied
+            else "Não foi possível copiar o link direto."
+        )
+
+    @rx.event
+    def set_settings_reschedule_hours(self, value: str):
+        self.settings_reschedule_hours = value
+
+    @rx.event
+    def set_settings_cancel_hours(self, value: str):
+        self.settings_cancel_hours = value
+
+    @rx.event
+    def set_settings_late_fee(self, value: str):
+        self.settings_late_fee = value
+
+    @rx.event
+    def load_admin_settings(self):
+        self.settings_loading = True
+        self.settings_error = ""
+        self.settings_notice = ""
+        self.settings_reschedule_error = ""
+        self.settings_cancel_error = ""
+        self.settings_fee_error = ""
+        if not self._auth_token or not self._load_identity("admin"):
+            self.settings_loading = False
+            return rx.redirect("/admin/login")
+        status, data = request_json(
+            "GET",
+            api_url("members_accounts", "admin/company"),
+            token=self._auth_token,
+        )
+        if status in (401, 403):
+            self._auth_token = ""
+            self.user_role = ""
+            self.settings_loading = False
+            return rx.redirect("/admin/login")
+        if status != 200 or not isinstance(data, dict):
+            self.settings_error = (
+                "As configurações da empresa ficam disponíveis com o "
+                "backend Supabase."
+                if status == 501
+                else "Não foi possível carregar as configurações."
+            )
+            self.settings_loading = False
+            return
+        self.company_name = str(data.get("name", ""))
+        self.settings_reschedule_hours = str(
+            _policy_hours(
+                data,
+                "reschedule_min_hours",
+                DEFAULT_RESCHEDULE_MIN_HOURS,
+            )
+        )
+        self.settings_cancel_hours = str(
+            _policy_hours(
+                data, "cancel_min_hours", DEFAULT_CANCEL_MIN_HOURS
+            )
+        )
+        fee_cents = _policy_hours(
+            data, "late_cancel_fee_cents", DEFAULT_LATE_CANCEL_FEE_CENTS
+        )
+        self.settings_late_fee = f"{fee_cents // 100}.{fee_cents % 100:02d}"
+        self.settings_loading = False
+
+    @rx.event
+    def save_admin_settings(self, form_data: dict[str, Any]):
+        self.settings_notice = ""
+        self.settings_error = ""
+        self.settings_reschedule_error = ""
+        self.settings_cancel_error = ""
+        self.settings_fee_error = ""
+        self.settings_reschedule_hours = str(
+            form_data.get("reschedule_min_hours", "")
+        ).strip()
+        self.settings_cancel_hours = str(
+            form_data.get("cancel_min_hours", "")
+        ).strip()
+        self.settings_late_fee = str(
+            form_data.get("late_cancel_fee", "")
+        ).strip()
+
+        def _parse_hours(text: str) -> int | None:
+            try:
+                value = Decimal(text)
+            except InvalidOperation:
+                return None
+            if (
+                not value.is_finite()
+                or value != value.to_integral_value()
+                or value < 0
+                or value > 720
+            ):
+                return None
+            return int(value)
+
+        reschedule_hours = _parse_hours(self.settings_reschedule_hours)
+        if reschedule_hours is None:
+            self.settings_reschedule_error = (
+                "Informe um número inteiro de horas entre 0 e 720."
+            )
+        cancel_hours = _parse_hours(self.settings_cancel_hours)
+        if cancel_hours is None:
+            self.settings_cancel_error = (
+                "Informe um número inteiro de horas entre 0 e 720."
+            )
+        fee_cents: int | None = None
+        try:
+            fee = Decimal(self.settings_late_fee.replace(",", "."))
+            if (
+                fee.is_finite()
+                and fee >= 0
+                and fee <= Decimal("99999.99")
+                and fee == fee.quantize(Decimal("0.01"))
+            ):
+                fee_cents = int(fee * 100)
+        except InvalidOperation:
+            fee_cents = None
+        if fee_cents is None:
+            self.settings_fee_error = (
+                "Informe um valor entre R$ 0,00 e R$ 99.999,99."
+            )
+        if (
+            self.settings_reschedule_error
+            or self.settings_cancel_error
+            or self.settings_fee_error
+        ):
+            return
+
+        self.settings_saving = True
+        yield
+        status, data = request_json(
+            "PATCH",
+            api_url("members_accounts", "admin/company"),
+            {
+                "reschedule_min_hours": reschedule_hours,
+                "cancel_min_hours": cancel_hours,
+                "late_cancel_fee_cents": fee_cents,
+            },
+            token=self._auth_token,
+        )
+        self.settings_saving = False
+        if status in (401, 403):
+            self._auth_token = ""
+            self.user_role = ""
+            return rx.redirect("/admin/login")
+        if status != 200:
+            self.settings_error = (
+                "As configurações da empresa ficam disponíveis com o "
+                "backend Supabase."
+                if status == 501
+                else _api_error(
+                    status, data if isinstance(data, dict) else {}
+                )
+            )
+            return
+        self.settings_notice = (
+            "Configurações salvas. As novas regras já valem para as "
+            "clientes a partir de agora."
+        )
+
+    @rx.var
+    def settings_cancellation_preview(self) -> str:
+        try:
+            hours = int(Decimal(self.settings_cancel_hours))
+            fee = int(
+                Decimal(self.settings_late_fee.replace(",", ".")) * 100
+            )
+        except (InvalidOperation, ValueError):
+            return ""
+        if hours < 0 or fee < 0:
+            return ""
+        return cancellation_policy_text(hours, fee)
+
+    @rx.var
+    def settings_reschedule_preview(self) -> str:
+        try:
+            hours = int(Decimal(self.settings_reschedule_hours))
+        except (InvalidOperation, ValueError):
+            return ""
+        if hours < 0:
+            return ""
+        return reschedule_policy_text(hours)
+
     def _refresh_admin_catalog(self) -> bool:
         status, data = request_json(
             "GET",
@@ -1317,6 +1851,33 @@ class State(rx.State):
         self.service_duration_error = ""
         self.service_price_error = ""
         self.services_notice = ""
+
+    @rx.event
+    def duplicate_service(self, service_id: int):
+        """Preenche o formulário como cópia do serviço; salvar cria o novo."""
+        service = next(
+            (
+                item
+                for item in self.service_items
+                if item["id"] == service_id
+            ),
+            None,
+        )
+        if service is None:
+            return
+        self.editing_service_id = 0
+        self.service_name = f"{service['name']} (cópia)"[:80].strip()
+        self.service_duration = str(service["duration_minutes"])
+        self.service_price = (
+            f"{int(service['price_cents']) // 100}"
+            f".{int(service['price_cents']) % 100:02d}"
+        )
+        self.services_notice = (
+            "Cópia pronta no formulário acima. Ajuste o nome e salve."
+        )
+        self.service_name_error = ""
+        self.service_duration_error = ""
+        self.service_price_error = ""
 
     @rx.event
     def set_service_name(self, value: str):
@@ -1962,11 +2523,16 @@ class State(rx.State):
                 )
                 return
             deposit = _parse_deposit(item)
+            start_dt = _local_datetime(item.get("starts_at"))
             items.append(
                 {
                     **item,
                     "start_label": start_label,
                     "end_label": end_label,
+                    "can_mark_no_show": (
+                        item["status"] == "agendado"
+                        and start_dt < datetime.now(SAO_PAULO)
+                    ),
                     "status_label": APPOINTMENT_STATUS_LABELS.get(
                         item["status"], "Agendado"
                     ),
@@ -1977,6 +2543,29 @@ class State(rx.State):
                 }
             )
         self.agenda_items = items
+
+    @rx.event
+    def mark_no_show(self, appointment_id: int):
+        """Marca falta em agendamento passado confirmado (só o dono)."""
+        self.agenda_notice = ""
+        self.agenda_error = ""
+        status, data = request_json(
+            "POST",
+            api_url("agenda", f"admin/appointments/{appointment_id}/no-show"),
+            {},
+            token=self._auth_token,
+        )
+        if status == 200:
+            self.agenda_notice = "Falta registrada."
+            return State.refresh_admin_agenda()
+        message = str(data.get("message", "")) if isinstance(data, dict) else ""
+        if status == 404 or "appointment_not_found" in message:
+            # Aviso (não erro): refresh_admin_agenda limpa agenda_error.
+            self.agenda_notice = (
+                "Este agendamento não pode ser marcado como falta."
+            )
+            return State.refresh_admin_agenda()
+        self.agenda_error = _api_error(status, data)
 
     @rx.event
     def begin_professional_edit(self, professional_id: int):
@@ -2017,6 +2606,31 @@ class State(rx.State):
         self._reset_professional_form()
         self.professionals_error = ""
         self.professionals_notice = ""
+
+    @rx.event
+    def duplicate_professional(self, professional_id: int):
+        """Preenche o formulário como cópia; salvar cria o novo profissional."""
+        professional = next(
+            (
+                item
+                for item in self.professional_items
+                if item["id"] == professional_id
+            ),
+            None,
+        )
+        if professional is None:
+            return
+        self.editing_professional_id = 0
+        self.professional_name = f"{professional['name']} (cópia)"
+        self.professional_name_error = ""
+        self.professional_service_ids = sorted(
+            list(professional["service_ids"])
+        )
+        self.professional_original_service_ids = []
+        self.professionals_notice = (
+            "Cópia pronta no formulário acima. Ajuste o nome e salve."
+        )
+        self.professionals_error = ""
 
     @rx.event
     def set_professional_name(self, value: str):
@@ -2175,6 +2789,9 @@ class State(rx.State):
         )
         if not resuming:
             self._reset_booking(identifier)
+            self.booking_direct = _direct_booking_requested(
+                self.router.url.query_parameters
+            )
         self.booking_resume = False
         today = datetime.now(SAO_PAULO).date()
         self.booking_date_min = today.isoformat()
@@ -2187,6 +2804,7 @@ class State(rx.State):
         self.public_company_identifier = ""
         self.public_company_found = False
         self.public_company_message = ""
+        self.booking_policy_text = CANCELLATION_POLICY
         self.public_service_items = []
         self.public_services_loading = False
         self.public_services_error = ""
@@ -2212,7 +2830,23 @@ class State(rx.State):
             return
 
         self.public_company_name = str(data.get("name", ""))
+        self.public_company_initial = self.public_company_name[:1].upper()
         self.public_company_identifier = str(data.get("public_identifier", ""))
+        self.public_company_description = str(data.get("description") or "")
+        self.public_company_location = str(data.get("location") or "")
+        self.booking_policy_text = cancellation_policy_text(
+            _policy_hours(
+                data, "cancel_min_hours", DEFAULT_CANCEL_MIN_HOURS
+            ),
+            _policy_hours(
+                data,
+                "late_cancel_fee_cents",
+                DEFAULT_LATE_CANCEL_FEE_CENTS,
+            ),
+        )
+        self.public_company_qr = _qr_data_uri(
+            f"{PUBLIC_SITE_BASE}/agendar/{self.public_company_identifier}"
+        )
         self.public_company_found = bool(
             self.public_company_name and self.public_company_identifier
         )
@@ -2268,6 +2902,27 @@ class State(rx.State):
                     "price_display": _price_label(price_cents),
                 }
             )
+        # Profissionais da vitrine: nomes únicos de todos os serviços.
+        names: list[str] = []
+        for service in self.public_service_items:
+            _status, _data = request_json_list(
+                "GET",
+                api_url(
+                    "agenda",
+                    f"public/{identifier}/services/"
+                    f"{service['id']}/professionals",
+                ),
+            )
+            if _status != 200 or not isinstance(_data, list):
+                continue
+            for option in _data:
+                if isinstance(option, dict) and isinstance(
+                    option.get("name"), str
+                ):
+                    name = option["name"].strip()
+                    if name and name not in names:
+                        names.append(name)
+        self.public_professional_names = names
         if self.booking_service_id:
             return State.resume_booking
 
@@ -2281,6 +2936,7 @@ class State(rx.State):
 
     def _reset_booking(self, identifier: str):
         self.booking_identifier = identifier
+        self.booking_direct = False
         self.booking_message = ""
         self.booking_confirmed = False
         self.booking_confirmation = {}
@@ -2777,6 +3433,24 @@ class State(rx.State):
         self._refresh_client_appointments()
 
     @rx.event
+    def set_services_search(self, value: str):
+        self.services_search = value
+
+    @rx.event
+    def set_services_sort(self, value: str):
+        self.services_sort = value if value in ("name", "recent") else "name"
+
+    @rx.event
+    def set_professionals_search(self, value: str):
+        self.professionals_search = value
+
+    @rx.event
+    def set_professionals_sort(self, value: str):
+        self.professionals_sort = (
+            value if value in ("name", "recent") else "name"
+        )
+
+    @rx.event
     def set_salons_search(self, value: str):
         self.salons_search = value
 
@@ -2859,6 +3533,8 @@ class State(rx.State):
                     "id": int(item["id"]),
                     "company_name": str(item["company_name"]),
                     "public_identifier": str(item.get("public_identifier") or ""),
+                    "professional_id": int(item.get("professional_id") or 0),
+                    "service_id": int(item.get("service_id") or 0),
                     "professional_name": str(item["professional_name"]),
                     "service_name": str(item["service_name"]),
                     "duration_display": _duration_label(
@@ -2881,12 +3557,47 @@ class State(rx.State):
                     "A API retornou um agendamento em formato inválido."
                 )
                 return
+            # Regras da empresa DESTE agendamento (padrões quando o
+            # backend não devolve os campos).
+            reschedule_hours = _policy_hours(
+                item, "reschedule_min_hours", DEFAULT_RESCHEDULE_MIN_HOURS
+            )
+            cancel_hours = _policy_hours(
+                item, "cancel_min_hours", DEFAULT_CANCEL_MIN_HOURS
+            )
+            late_fee_cents = _policy_hours(
+                item,
+                "late_cancel_fee_cents",
+                DEFAULT_LATE_CANCEL_FEE_CENTS,
+            )
+            appointment["reschedule_min_hours"] = reschedule_hours
+            appointment["cancel_min_hours"] = cancel_hours
+            appointment["late_cancel_fee_cents"] = late_fee_cents
+            appointment["late_cancel_text"] = (
+                "Cancelamento tardio: taxa informativa de "
+                f"{_price_label(late_fee_cents)}."
+                if late_fee_cents > 0
+                else "Cancelamento tardio registrado (sem taxa)."
+            )
+            appointment["reschedule_hint_text"] = (
+                "Para remarcar com menos de "
+                f"{_hours_phrase(reschedule_hours)} de antecedência, "
+                "fale com o salão."
+                if reschedule_hours > 0
+                else ""
+            )
             appointment["status_label"] = APPOINTMENT_STATUS_LABELS.get(
                 appointment["status"], "Agendado"
             )
             appointment["can_cancel"] = (
                 appointment["status"] in ("agendado", "aguardando_sinal")
                 and start > now
+            )
+            # Remarcar: prazo mínimo definido pela empresa do
+            # agendamento (padrão 8h).
+            appointment["can_reschedule"] = (
+                appointment["status"] in ("agendado", "aguardando_sinal")
+                and (start - now).total_seconds() >= reschedule_hours * 3600
             )
             (upcoming if start > now else past).append(appointment)
         upcoming.sort(key=lambda appointment: appointment["starts_at"])
@@ -2909,13 +3620,35 @@ class State(rx.State):
         seconds_left = (
             appointment["starts_at"] / 1000 - datetime.now(SAO_PAULO).timestamp()
         )
+        cancel_hours = int(appointment["cancel_min_hours"])
+        late_fee_cents = int(appointment["late_cancel_fee_cents"])
         self.client_notice = ""
         self.cancel_error = ""
         self.cancel_target_id = appointment_id
         self.cancel_target_label = (
             f"{appointment['service_name']} em {appointment['start_label']}"
         )
-        self.cancel_target_late = seconds_left < LATE_CANCELLATION_SECONDS
+        self.cancel_target_min_hours = cancel_hours
+        self.cancel_target_late = seconds_left < cancel_hours * 3600
+        hours = _hours_phrase(cancel_hours)
+        self.cancel_target_late_text = (
+            f"Faltam menos de {hours} para o início. O cancelamento "
+            "será marcado como tardio"
+            + (
+                f", com taxa apenas informativa de "
+                f"{_price_label(late_fee_cents)}"
+                if late_fee_cents > 0
+                else ""
+            )
+            + ". Nenhum pagamento é processado."
+        )
+        self.cancel_target_free_text = (
+            f"O cancelamento é gratuito porque faltam {hours} ou "
+            "mais para o início."
+            if cancel_hours > 0
+            else "O cancelamento é gratuito: esta empresa não exige "
+            "antecedência mínima."
+        )
         self.cancel_dialog_open = True
 
     @rx.event
@@ -2958,8 +3691,9 @@ class State(rx.State):
         if "late_cancellation_confirmation_required" in message:
             self.cancel_target_late = True
             self.cancel_error = (
-                "Agora faltam menos de 8 horas para o início. Confirme novamente "
-                "ciente da taxa informativa."
+                "Agora faltam menos de "
+                f"{_hours_phrase(self.cancel_target_min_hours)} para o "
+                "início. Confirme novamente ciente da taxa informativa."
             )
             return
         if "appointment_cannot_be_cancelled" in message or status == 404:
@@ -2969,6 +3703,139 @@ class State(rx.State):
             self._refresh_client_appointments()
             return
         self.cancel_error = _api_error(status, data)
+
+    @rx.event
+    def open_reschedule_dialog(self, appointment_id: int):
+        """Abre a remarcação com o mesmo serviço e profissional."""
+        appointment = next(
+            (
+                item
+                for item in self.client_upcoming
+                if item["id"] == appointment_id and item["can_reschedule"]
+            ),
+            None,
+        )
+        if appointment is None:
+            return
+        self.client_notice = ""
+        self.reschedule_error = ""
+        self.reschedule_target_id = appointment_id
+        self.reschedule_target_label = (
+            f"{appointment['service_name']} em {appointment['start_label']}"
+        )
+        self.reschedule_target_min_hours = int(
+            appointment["reschedule_min_hours"]
+        )
+        self.reschedule_target_policy = reschedule_policy_text(
+            self.reschedule_target_min_hours
+        )
+        today = datetime.now(SAO_PAULO).date()
+        self.booking_identifier = str(
+            appointment["public_identifier"]
+        )
+        self.booking_service_id = int(appointment["service_id"])
+        self.booking_service_name = str(appointment["service_name"])
+        self.booking_service_duration = str(
+            appointment["duration_display"]
+        )
+        self.booking_service_price = str(appointment["price_display"])
+        self.booking_professional_id = str(
+            appointment["professional_id"]
+        )
+        self.booking_professional_options = [
+            {
+                "id": str(appointment["professional_id"]),
+                "name": str(appointment["professional_name"]),
+            }
+        ]
+        self.booking_date_min = today.isoformat()
+        self.booking_date_max = (
+            today + timedelta(days=BOOKING_WINDOW_DAYS)
+        ).isoformat()
+        self.booking_date = ""
+        self.booking_slot_start = 0
+        self.booking_slot_label = ""
+        self.booking_days = []
+        self.booking_slots = []
+        self.booking_days_error = ""
+        self.booking_slots_error = ""
+        self._load_booking_days()
+        self.reschedule_dialog_open = True
+
+    @rx.event
+    def set_reschedule_dialog_open(self, is_open: bool):
+        if self.reschedule_submitting:
+            return
+        self.reschedule_dialog_open = is_open
+        if not is_open:
+            self.reschedule_target_id = 0
+            self.reschedule_error = ""
+
+    @rx.event
+    def confirm_reschedule(self):
+        if not self.reschedule_target_id or not self.booking_slot_start:
+            self.reschedule_error = "Escolha um dia e um horário."
+            return
+        self.reschedule_submitting = True
+        self.reschedule_error = ""
+        yield
+        status, data = request_json(
+            "PATCH",
+            api_url(
+                "agenda",
+                f"client/appointments/{self.reschedule_target_id}/reschedule",
+            ),
+            {"starts_at": self.booking_slot_start},
+            token=self._auth_token,
+        )
+        self.reschedule_submitting = False
+        message = (
+            str(data.get("message", ""))
+            if isinstance(data, dict)
+            else ""
+        )
+        if status == 200:
+            try:
+                new_start = _local_datetime(data.get("starts_at"))
+                new_label = new_start.strftime("%d/%m/%Y às %H:%M")
+            except (TypeError, ValueError, OverflowError):
+                new_label = self.booking_slot_label
+            self.reschedule_dialog_open = False
+            self.reschedule_target_id = 0
+            self.client_notice = (
+                f"Agendamento remarcado para {new_label}. "
+                "O sinal já combinado não mudou."
+            )
+            self._refresh_client_appointments()
+            return
+        if "reschedule_too_late" in message:
+            self.reschedule_error = (
+                "Agora faltam menos de "
+                f"{_hours_phrase(self.reschedule_target_min_hours)} "
+                "para o início original. Fale com o salão para remarcar."
+            )
+            return
+        if "slot_unavailable" in message:
+            self.reschedule_error = (
+                "Este horário ficou indisponível. Escolha outro."
+            )
+            self._clear_booking_slot()
+            self._load_booking_slots()
+            return
+        if "outside_working_hours" in message:
+            self.reschedule_error = (
+                "Este horário está fora do atendimento do profissional."
+            )
+            return
+        if status == 404 or "appointment_not_found" in message:
+            self.reschedule_dialog_open = False
+            self.reschedule_target_id = 0
+            self.client_notice = (
+                "Este agendamento não pode mais ser remarcado."
+            )
+            self._refresh_client_appointments()
+            return
+        self.reschedule_error = _api_error(status, data)
 
 
 def index() -> rx.Component:
@@ -3052,7 +3919,7 @@ def _entry_card(
         flex="1",
         padding=CARD_DEFAULT_PADDING,
         border=f"1px solid {COLORS['border']}",
-        border_radius="20px",
+        border_radius="12px",
         background_color=COLORS["surface"],
         box_shadow=SHADOWS["soft"],
     )
@@ -3192,9 +4059,11 @@ def _empty_box(text: str) -> rx.Component:
     return empty_state(text)
 
 
-def _policy_callout() -> rx.Component:
+def _policy_callout(
+    text: str | rx.Var[str] = CANCELLATION_POLICY,
+) -> rx.Component:
     return rx.callout(
-        CANCELLATION_POLICY,
+        text,
         icon="info",
         style=CALLOUT_STYLES["info"],
         width="100%",
@@ -3296,12 +4165,39 @@ def _client_appointment_card(appointment: rx.Var[dict[str, Any]]) -> rx.Componen
         rx.cond(
             appointment["is_late_cancellation"],
             rx.callout(
-                "Cancelamento tardio: taxa informativa de R$ 5,00.",
+                appointment["late_cancel_text"],
                 icon="info",
                 style=CALLOUT_STYLES["warning"],
                 width="100%",
             ),
             rx.fragment(),
+        ),
+        rx.cond(
+            appointment["can_reschedule"],
+            rx.flex(
+                rx.button(
+                    "Remarcar",
+                    on_click=State.open_reschedule_dialog(
+                        appointment["id"]
+                    ),
+                    style=BUTTON_STYLES["secondary"],
+                    width={"initial": "100%", "sm": "auto"},
+                    height="48px",
+                ),
+                rx.fragment(),
+                direction={"initial": "column", "sm": "row"},
+                spacing="3",
+                width="100%",
+            ),
+            rx.cond(
+                appointment["can_cancel"],
+                rx.text(
+                    appointment["reschedule_hint_text"],
+                    color=COLORS["muted"],
+                    size="2",
+                ),
+                rx.fragment(),
+            ),
         ),
         rx.flex(
             rx.cond(
@@ -3376,16 +4272,13 @@ def _cancel_dialog() -> rx.Component:
                 rx.cond(
                     State.cancel_target_late,
                     rx.callout(
-                        "Faltam menos de 8 horas para o início. O cancelamento "
-                        "será marcado como tardio, com taxa apenas informativa "
-                        "de R$ 5,00. Nenhum pagamento é processado.",
+                        State.cancel_target_late_text,
                         icon="triangle_alert",
                         style=CALLOUT_STYLES["warning"],
                         width="100%",
                     ),
                     rx.text(
-                        "O cancelamento é gratuito porque faltam 8 horas ou "
-                        "mais para o início.",
+                        State.cancel_target_free_text,
                         color=COLORS["muted"],
                     ),
                 ),
@@ -3422,6 +4315,55 @@ def _cancel_dialog() -> rx.Component:
         ),
         open=State.cancel_dialog_open,
         on_open_change=State.set_cancel_dialog_open,
+    )
+
+
+def _reschedule_dialog() -> rx.Component:
+    """Diálogo de remarcação: dia e horário, com a política da empresa."""
+    return rx.alert_dialog.root(
+        rx.alert_dialog.content(
+            rx.alert_dialog.title("Remarcar agendamento"),
+            rx.alert_dialog.description(
+                rx.text(State.reschedule_target_label, weight="medium"),
+            ),
+            rx.vstack(
+                rx.callout(
+                    State.reschedule_target_policy,
+                    icon="info",
+                    style=CALLOUT_STYLES["info"],
+                    width="100%",
+                ),
+                _booking_day_step(),
+                error_callout(State.reschedule_error),
+                align="stretch",
+                spacing="3",
+                margin_top="12px",
+            ),
+            rx.flex(
+                rx.alert_dialog.cancel(
+                    rx.button(
+                        "Manter como está",
+                        style=BUTTON_STYLES["soft"],
+                        disabled=State.reschedule_submitting,
+                    ),
+                ),
+                rx.button(
+                    "Confirmar remarcação",
+                    on_click=State.confirm_reschedule,
+                    loading=State.reschedule_submitting,
+                    disabled=State.booking_slot_start == 0,
+                    style=BUTTON_STYLES["primary"],
+                ),
+                direction={"initial": "column-reverse", "sm": "row"},
+                justify="end",
+                spacing="3",
+                margin_top="16px",
+            ),
+            width="calc(100% - 40px)",
+            max_width="560px",
+        ),
+        open=State.reschedule_dialog_open,
+        on_open_change=State.set_reschedule_dialog_open,
     )
 
 
@@ -3471,7 +4413,7 @@ def client_appointments_page() -> rx.Component:
                     href="/excluir-conta",
                     color=COLORS["accent_text"],
                 ),
-                _policy_callout(),
+                _policy_callout(CLIENT_POLICY_NOTE),
             ),
             rx.cond(
                 State.client_notice != "",
@@ -3522,6 +4464,7 @@ def client_appointments_page() -> rx.Component:
                 ),
             ),
             _cancel_dialog(),
+            _reschedule_dialog(),
             _legal_footer(),
             align="stretch",
             spacing=PAGE_SECTION_GAP,
@@ -3831,6 +4774,12 @@ def _service_card(service: rx.Var[dict[str, Any]]) -> rx.Component:
                     _hover={"background_color": COLORS["background"]},
                 ),
                 rx.button(
+                    "Duplicar",
+                    on_click=State.duplicate_service(service["id"]),
+                    style=BUTTON_STYLES["secondary"],
+                    height="48px",
+                ),
+                rx.button(
                     rx.cond(service["is_active"], "Desativar", "Reativar"),
                     on_click=State.toggle_service_status(service["id"]),
                     height="48px",
@@ -3851,7 +4800,7 @@ def _service_card(service: rx.Var[dict[str, Any]]) -> rx.Component:
         width="100%",
         padding=CARD_DEFAULT_PADDING,
         border=f"1px solid {COLORS['border']}",
-        border_radius="20px",
+        border_radius="12px",
         background_color=COLORS["linen"],
         box_shadow=SHADOWS["soft"],
     )
@@ -3897,6 +4846,7 @@ def _admin_header() -> rx.Component:
         nav_link("Profissionais", "/admin/profissionais"),
         nav_link("Horários", "/admin/horarios"),
         nav_link("Agenda", "/admin/agenda"),
+        nav_link("Configurações", "/admin/configuracoes"),
         direction="row",
         align="center",
         wrap="nowrap",
@@ -3970,7 +4920,7 @@ def _hour_card(hour: rx.Var[dict[str, Any]]) -> rx.Component:
         width="100%",
         padding=CARD_DEFAULT_PADDING,
         border=f"1px solid {COLORS['border']}",
-        border_radius="20px",
+        border_radius="12px",
         background_color=COLORS["linen"],
         box_shadow=SHADOWS["soft"],
     )
@@ -4047,6 +4997,17 @@ def _agenda_card(appointment: rx.Var[dict[str, Any]]) -> rx.Component:
                 ),
                 rx.box(),
             ),
+            rx.cond(
+                appointment["can_mark_no_show"],
+                rx.button(
+                    "Marcar falta",
+                    on_click=State.mark_no_show(appointment["id"]),
+                    style=BUTTON_STYLES["danger_outline"],
+                    width={"initial": "100%", "sm": "auto"},
+                    height="40px",
+                ),
+                rx.fragment(),
+            ),
             align="stretch",
             spacing="3",
             width="100%",
@@ -4054,7 +5015,7 @@ def _agenda_card(appointment: rx.Var[dict[str, Any]]) -> rx.Component:
         width="100%",
         padding=CARD_DEFAULT_PADDING,
         border=f"1px solid {COLORS['border']}",
-        border_radius="20px",
+        border_radius="12px",
         background_color=COLORS["linen"],
         box_shadow=SHADOWS["soft"],
     )
@@ -4099,7 +5060,7 @@ def _hours_days_field() -> rx.Component:
             "Todos os dias",
             checked=State.hours_all_days,
             on_change=State.toggle_all_hours_days,
-            color_scheme="brown",
+            color_scheme="green",
             size="3",
         ),
         rx.grid(
@@ -4108,7 +5069,7 @@ def _hours_days_field() -> rx.Component:
                     label,
                     checked=State.hours_days.contains(value),
                     on_change=State.toggle_hours_day(value),
-                    color_scheme="brown",
+                    color_scheme="green",
                     size="3",
                 )
                 for value, label in WEEKDAY_OPTIONS
@@ -4176,7 +5137,7 @@ def admin_hours_page() -> rx.Component:
                 width="100%",
                 padding=CARD_DEFAULT_PADDING,
                 border=f"1px solid {COLORS['border']}",
-                border_radius="28px",
+                border_radius="12px",
                 background_color=COLORS["surface"],
                 box_shadow=SHADOWS["tile"],
             ),
@@ -4317,7 +5278,7 @@ def admin_hours_page() -> rx.Component:
                 width="100%",
                 padding=CARD_DEFAULT_PADDING,
                 border=f"1px solid {COLORS['border']}",
-                border_radius="28px",
+                border_radius="12px",
                 background_color=COLORS["surface"],
                 box_shadow=SHADOWS["card"],
             ),
@@ -4443,9 +5404,19 @@ def admin_agenda_page() -> rx.Component:
                 width="100%",
                 padding=CARD_DEFAULT_PADDING,
                 border=f"1px solid {COLORS['border']}",
-                border_radius="28px",
+                border_radius="12px",
                 background_color=COLORS["surface"],
                 box_shadow=SHADOWS["tile"],
+            ),
+            rx.cond(
+                State.agenda_notice != "",
+                rx.callout(
+                    State.agenda_notice,
+                    icon="info",
+                    style=CALLOUT_STYLES["success"],
+                    width="100%",
+                ),
+                rx.fragment(),
             ),
             rx.vstack(
                 rx.cond(
@@ -4573,6 +5544,60 @@ def _admin_dashboard_details() -> rx.Component:
         ),
         rx.box(
             rx.vstack(
+                rx.heading("Faturamento por serviço (30 dias)", size="4"),
+                rx.cond(
+                    State.admin_dashboard["revenue_by_service"].length() > 0,
+                    rx.foreach(
+                        State.admin_dashboard["revenue_by_service"],
+                        lambda item: rx.flex(
+                            rx.text(item["service_name"]),
+                            rx.text(
+                                item["revenue_display"],
+                                color=COLORS["text"],
+                                weight="bold",
+                            ),
+                            justify="between",
+                            width="100%",
+                            gap="3",
+                        ),
+                    ),
+                    rx.text("Sem faturamento neste período.", color=COLORS["muted"]),
+                ),
+                align="stretch",
+                spacing="3",
+                width="100%",
+            ),
+            style=PANEL_STYLE,
+        ),
+        rx.box(
+            rx.vstack(
+                rx.heading("Faturamento por profissional (30 dias)", size="4"),
+                rx.cond(
+                    State.admin_dashboard["revenue_by_professional"].length() > 0,
+                    rx.foreach(
+                        State.admin_dashboard["revenue_by_professional"],
+                        lambda item: rx.flex(
+                            rx.text(item["professional_name"]),
+                            rx.text(
+                                item["revenue_display"],
+                                color=COLORS["text"],
+                                weight="bold",
+                            ),
+                            justify="between",
+                            width="100%",
+                            gap="3",
+                        ),
+                    ),
+                    rx.text("Sem faturamento neste período.", color=COLORS["muted"]),
+                ),
+                align="stretch",
+                spacing="3",
+                width="100%",
+            ),
+            style=PANEL_STYLE,
+        ),
+        rx.box(
+            rx.vstack(
                 rx.heading("Próximos horários de hoje", size="4"),
                 rx.cond(
                     State.admin_dashboard["upcoming_today"].length() > 0,
@@ -4642,6 +5667,48 @@ def _admin_dashboard_metrics() -> rx.Component:
                         spacing="4",
                         width="100%",
                     ),
+                    rx.grid(
+                        _admin_metric_card(
+                            "Ocupação hoje",
+                            State.admin_dashboard["occupancy_display"],
+                        ),
+                        _admin_metric_card(
+                            "Horários livres hoje",
+                            State.admin_dashboard["free_hours_display"],
+                        ),
+                        _admin_metric_card(
+                            "Faltas (30 dias)",
+                            State.admin_dashboard["no_shows_30d"],
+                        ),
+                        _admin_metric_card(
+                            "Cancelamentos (30 dias)",
+                            State.admin_dashboard["cancellations_30d"],
+                        ),
+                        columns={"initial": "1", "sm": "2", "lg": "4"},
+                        spacing="4",
+                        width="100%",
+                    ),
+                    rx.grid(
+                        _admin_metric_card(
+                            "A receber (mês)",
+                            State.admin_dashboard["revenue_expected_display"],
+                        ),
+                        _admin_metric_card(
+                            "Realizado (mês)",
+                            State.admin_dashboard["revenue_realized_display"],
+                        ),
+                        _admin_metric_card(
+                            "Clientes novos (30 dias)",
+                            State.admin_dashboard["new_clients_30d"],
+                        ),
+                        _admin_metric_card(
+                            "Clientes recorrentes (30 dias)",
+                            State.admin_dashboard["returning_clients_30d"],
+                        ),
+                        columns={"initial": "1", "sm": "2", "lg": "4"},
+                        spacing="4",
+                        width="100%",
+                    ),
                     _admin_dashboard_details(),
                     align="stretch",
                     spacing="4",
@@ -4672,7 +5739,7 @@ def admin_dashboard_page() -> rx.Component:
                 width="100%",
                 padding=CARD_DEFAULT_PADDING,
                 border=f"1px solid {COLORS['border']}",
-                border_radius="28px",
+                border_radius="12px",
                 background_color=COLORS["surface"],
                 box_shadow=SHADOWS["tile"],
             ),
@@ -4713,6 +5780,39 @@ def admin_dashboard_page() -> rx.Component:
                         color=COLORS["muted"],
                         size="2",
                     ),
+                    rx.divider(color=COLORS["border"]),
+                    rx.text(
+                        "Link direto de agendamento",
+                        color=COLORS["text"],
+                        weight="bold",
+                    ),
+                    rx.text(
+                        "Vai direto pra reserva; o link acima mostra a "
+                        "página do salão.",
+                        color=COLORS["muted"],
+                        size="2",
+                    ),
+                    rx.cond(
+                        State.direct_public_link != "",
+                        rx.link(
+                            State.direct_public_link,
+                            href=State.direct_public_link,
+                            color=COLORS["accent_text"],
+                            word_break="break-all",
+                        ),
+                        rx.text(
+                            "Preparando o link direto...",
+                            color=COLORS["muted"],
+                        ),
+                    ),
+                    rx.button(
+                        "Copiar link direto",
+                        on_click=State.copy_direct_public_link,
+                        disabled=State.direct_public_link == "",
+                        style=BUTTON_STYLES["secondary"],
+                        height="40px",
+                        width={"initial": "100%", "sm": "auto"},
+                    ),
                     align="stretch",
                     spacing="3",
                     width="100%",
@@ -4720,7 +5820,7 @@ def admin_dashboard_page() -> rx.Component:
                 width="100%",
                 padding=CARD_DEFAULT_PADDING,
                 border=f"1px solid {COLORS['border']}",
-                border_radius="28px",
+                border_radius="12px",
                 background_color=COLORS["surface"],
                 box_shadow=SHADOWS["tile"],
             ),
@@ -4744,6 +5844,12 @@ def admin_dashboard_page() -> rx.Component:
                     "Agenda",
                     "Consulte os agendamentos por dia e profissional.",
                     "/admin/agenda",
+                ),
+                _admin_area_card(
+                    "Configurações",
+                    "Defina os prazos de remarcação e cancelamento "
+                    "da sua empresa.",
+                    "/admin/configuracoes",
                 ),
                 columns={"initial": "1", "sm": "2"},
                 spacing="4",
@@ -4815,6 +5921,15 @@ def _professional_card(
                     width={"initial": "100%", "sm": "auto"},
                 ),
                 rx.button(
+                    "Duplicar",
+                    on_click=State.duplicate_professional(
+                        professional["id"]
+                    ),
+                    style=BUTTON_STYLES["secondary"],
+                    height="48px",
+                    width={"initial": "100%", "sm": "auto"},
+                ),
+                rx.button(
                     rx.cond(
                         professional["is_active"],
                         "Desativar",
@@ -4844,9 +5959,197 @@ def _professional_card(
         min_width="0",
         padding=CARD_DEFAULT_PADDING,
         border=f"1px solid {COLORS['border']}",
-        border_radius="20px",
+        border_radius="12px",
         background_color=COLORS["linen"],
         box_shadow=SHADOWS["soft"],
+    )
+
+
+def _settings_field(
+    label: str,
+    name: str,
+    value: rx.Var[str],
+    on_change: Any,
+    error: rx.Var[str],
+    error_id: str,
+    help_text: str,
+    placeholder: str,
+) -> rx.Component:
+    return rx.vstack(
+        field_label(label),
+        rx.input(
+            name=name,
+            type="text",
+            input_mode="decimal",
+            value=value,
+            on_change=on_change,
+            placeholder=placeholder,
+            required=True,
+            width="100%",
+            size="3",
+            style=FORM_FIELD_STYLE,
+            aria_invalid=error != "",
+            aria_describedby=error_id,
+        ),
+        rx.text(
+            help_text,
+            size="2",
+            color=COLORS["muted"],
+        ),
+        rx.text(
+            error,
+            id=error_id,
+            role="alert",
+            size="2",
+            color=COLORS["error"],
+        ),
+        align="stretch",
+        spacing="2",
+        width="100%",
+    )
+
+
+def admin_settings_page() -> rx.Component:
+    return rx.box(
+        rx.vstack(
+            _admin_header(),
+            rx.box(
+                rx.vstack(
+                    rx.heading(
+                        "Configurações da empresa",
+                        size={"initial": "6", "sm": "7"},
+                        color=COLORS["text"],
+                    ),
+                    rx.text(State.company_name, color=COLORS["muted"]),
+                    rx.text(
+                        "Defina as regras de remarcação e cancelamento "
+                        "da sua empresa. Elas valem para as clientes no "
+                        "agendamento, em Meus agendamentos e nos avisos "
+                        "de política.",
+                        color=COLORS["muted"],
+                    ),
+                    align="stretch",
+                    spacing="3",
+                    width="100%",
+                ),
+                width="100%",
+                padding=CARD_DEFAULT_PADDING,
+                border=f"1px solid {COLORS['border']}",
+                border_radius="12px",
+                background_color=COLORS["surface"],
+                box_shadow=SHADOWS["tile"],
+            ),
+            rx.cond(
+                State.settings_loading,
+                loading_state("Carregando configurações..."),
+                rx.box(
+                    rx.form(
+                        rx.vstack(
+                            _settings_field(
+                                "Prazo mínimo para remarcar (horas)",
+                                "reschedule_min_hours",
+                                State.settings_reschedule_hours,
+                                State.set_settings_reschedule_hours,
+                                State.settings_reschedule_error,
+                                "settings-reschedule-error",
+                                "Com menos do que isso para o início, a "
+                                "cliente não remarca pelo app e fala com "
+                                "o salão. Use 0 para permitir remarcar "
+                                "a qualquer momento.",
+                                "8",
+                            ),
+                            _settings_field(
+                                "Prazo mínimo para cancelar sem taxa "
+                                "(horas)",
+                                "cancel_min_hours",
+                                State.settings_cancel_hours,
+                                State.set_settings_cancel_hours,
+                                State.settings_cancel_error,
+                                "settings-cancel-error",
+                                "Com menos do que isso para o início, o "
+                                "cancelamento é marcado como tardio. "
+                                "Use 0 para nunca marcar como tardio.",
+                                "8",
+                            ),
+                            _settings_field(
+                                "Taxa de cancelamento tardio (R$)",
+                                "late_cancel_fee",
+                                State.settings_late_fee,
+                                State.set_settings_late_fee,
+                                State.settings_fee_error,
+                                "settings-fee-error",
+                                "A taxa é apenas informativa: nenhum "
+                                "pagamento é processado pelo Talkia "
+                                "Time. Use 0 para não cobrar taxa.",
+                                "5.00",
+                            ),
+                            rx.vstack(
+                                rx.text(
+                                    "Como fica para a cliente:",
+                                    weight="bold",
+                                    color=COLORS["text"],
+                                ),
+                                rx.text(
+                                    State.settings_reschedule_preview,
+                                    color=COLORS["muted"],
+                                ),
+                                rx.text(
+                                    State.settings_cancellation_preview,
+                                    color=COLORS["muted"],
+                                ),
+                                align="stretch",
+                                spacing="2",
+                                width="100%",
+                            ),
+                            rx.text(
+                                State.settings_error,
+                                role="alert",
+                                color=COLORS["error"],
+                                size="2",
+                            ),
+                            rx.text(
+                                State.settings_notice,
+                                role="status",
+                                color=COLORS["success"],
+                                size="2",
+                            ),
+                            rx.button(
+                                "Salvar configurações",
+                                type="submit",
+                                loading=State.settings_saving,
+                                height="48px",
+                                width={"initial": "100%", "sm": "auto"},
+                                background_color=COLORS["accent"],
+                                color=COLORS["surface"],
+                                _hover={
+                                    "background_color":
+                                        COLORS["accent_hover"]
+                                },
+                            ),
+                            align="stretch",
+                            spacing="4",
+                            width="100%",
+                        ),
+                        on_submit=State.save_admin_settings,
+                        reset_on_submit=False,
+                    ),
+                    width="100%",
+                    padding=CARD_DEFAULT_PADDING,
+                    border=f"1px solid {COLORS['border']}",
+                    border_radius="12px",
+                    background_color=COLORS["surface"],
+                    box_shadow=SHADOWS["tile"],
+                ),
+            ),
+            _legal_footer(),
+            align="stretch",
+            spacing=PAGE_SECTION_GAP,
+            width="100%",
+            max_width=MAX_WIDTHS["admin"],
+        ),
+        display="flex",
+        justify_content="center",
+        style=PAGE_STYLE,
     )
 
 
@@ -4869,7 +6172,7 @@ def admin_professionals_page() -> rx.Component:
                 width="100%",
                 padding=CARD_DEFAULT_PADDING,
                 border=f"1px solid {COLORS['border']}",
-                border_radius="28px",
+                border_radius="12px",
                 background_color=COLORS["surface"],
                 box_shadow=SHADOWS["tile"],
             ),
@@ -4943,7 +6246,7 @@ def admin_professionals_page() -> rx.Component:
                                                 on_change=State.toggle_professional_service_selection(
                                                     service["id"]
                                                 ),
-                                                color_scheme="brown",
+                                                color_scheme="green",
                                             ),
                                         ),
                                         align="stretch",
@@ -5029,7 +6332,7 @@ def admin_professionals_page() -> rx.Component:
                 min_width="0",
                 padding=CARD_DEFAULT_PADDING,
                 border=f"1px solid {COLORS['border']}",
-                border_radius="28px",
+                border_radius="12px",
                 background_color=COLORS["surface"],
                 box_shadow=SHADOWS["card"],
             ),
@@ -5038,6 +6341,35 @@ def admin_professionals_page() -> rx.Component:
                     "Equipe",
                     size="5",
                     color=COLORS["text"],
+                ),
+                rx.flex(
+                    rx.input(
+                        placeholder="Buscar profissional...",
+                        value=State.professionals_search,
+                        on_change=State.set_professionals_search,
+                        style=FORM_FIELD_STYLE,
+                        width="100%",
+                        min_width="0",
+                        flex="1",
+                    ),
+                    rx.select.root(
+                        rx.select.trigger(
+                            width="100%",
+                            min_width="0",
+                            style=FORM_FIELD_STYLE,
+                        ),
+                        rx.select.content(
+                            rx.select.item("Nome (A–Z)", value="name"),
+                            rx.select.item("Mais recentes", value="recent"),
+                        ),
+                        value=State.professionals_sort,
+                        on_change=State.set_professionals_sort,
+                        size="3",
+                        width={"initial": "100%", "sm": "220px"},
+                    ),
+                    direction={"initial": "column", "sm": "row"},
+                    spacing="3",
+                    width="100%",
                 ),
                 rx.cond(
                     State.professionals_loading,
@@ -5064,14 +6396,20 @@ def admin_professionals_page() -> rx.Component:
                                     width="100%",
                                 ),
                             ),
-                            rx.vstack(
-                                rx.foreach(
-                                    State.professional_items,
-                                    _professional_card,
+                            rx.cond(
+                                State.filtered_professional_items.length() == 0,
+                                empty_state(
+                                    "Nenhum profissional encontrado para esta busca."
                                 ),
-                                align="stretch",
-                                spacing="3",
-                                width="100%",
+                                rx.vstack(
+                                    rx.foreach(
+                                        State.filtered_professional_items,
+                                        _professional_card,
+                                    ),
+                                    align="stretch",
+                                    spacing="3",
+                                    width="100%",
+                                ),
                             ),
                         ),
                     ),
@@ -5110,7 +6448,7 @@ def admin_services_page() -> rx.Component:
                 width="100%",
                 padding=CARD_DEFAULT_PADDING,
                 border=f"1px solid {COLORS['border']}",
-                border_radius="28px",
+                border_radius="12px",
                 background_color=COLORS["surface"],
                 box_shadow=SHADOWS["tile"],
             ),
@@ -5216,12 +6554,41 @@ def admin_services_page() -> rx.Component:
                 width="100%",
                 padding=CARD_DEFAULT_PADDING,
                 border=f"1px solid {COLORS['border']}",
-                border_radius="28px",
+                border_radius="12px",
                 background_color=COLORS["surface"],
                 box_shadow=SHADOWS["card"],
             ),
             rx.vstack(
                 rx.heading("Catálogo", size="5", color=COLORS["text"]),
+                rx.flex(
+                    rx.input(
+                        placeholder="Buscar serviço...",
+                        value=State.services_search,
+                        on_change=State.set_services_search,
+                        style=FORM_FIELD_STYLE,
+                        width="100%",
+                        min_width="0",
+                        flex="1",
+                    ),
+                    rx.select.root(
+                        rx.select.trigger(
+                            width="100%",
+                            min_width="0",
+                            style=FORM_FIELD_STYLE,
+                        ),
+                        rx.select.content(
+                            rx.select.item("Nome (A–Z)", value="name"),
+                            rx.select.item("Mais recentes", value="recent"),
+                        ),
+                        value=State.services_sort,
+                        on_change=State.set_services_sort,
+                        size="3",
+                        width={"initial": "100%", "sm": "220px"},
+                    ),
+                    direction={"initial": "column", "sm": "row"},
+                    spacing="3",
+                    width="100%",
+                ),
                 rx.cond(
                     State.services_loading,
                     loading_state("Carregando serviços..."),
@@ -5246,11 +6613,19 @@ def admin_services_page() -> rx.Component:
                                     width="100%",
                                 ),
                             ),
-                            rx.vstack(
-                                rx.foreach(State.service_items, _service_card),
-                                align="stretch",
-                                spacing="3",
-                                width="100%",
+                            rx.cond(
+                                State.filtered_service_items.length() == 0,
+                                empty_state(
+                                    "Nenhum serviço encontrado para esta busca."
+                                ),
+                                rx.vstack(
+                                    rx.foreach(
+                                        State.filtered_service_items, _service_card
+                                    ),
+                                    align="stretch",
+                                    spacing="3",
+                                    width="100%",
+                                ),
                             ),
                         ),
                     ),
@@ -5296,7 +6671,7 @@ def _public_service_card(service: rx.Var[dict[str, Any]]) -> rx.Component:
                 rx.cond(selected, "Selecionado", "Escolher"),
                 on_click=State.select_booking_service(service["id"]),
                 variant=rx.cond(selected, "solid", "outline"),
-                color_scheme="brown",
+                color_scheme="green",
                 width={"initial": "100%", "sm": "auto"},
                 height="48px",
             ),
@@ -5335,7 +6710,7 @@ def _choice_button(
         label,
         on_click=on_click,
         variant=rx.cond(selected, "solid", "outline"),
-        color_scheme="brown",
+        color_scheme="green",
         height="48px",
         min_width="88px",
     )
@@ -5487,7 +6862,7 @@ def _booking_summary_step() -> rx.Component:
                 color=COLORS["muted"],
             ),
         ),
-        _policy_callout(),
+        _policy_callout(State.booking_policy_text),
         rx.callout(
             DEPOSIT_POLICY,
             icon="info",
@@ -5700,7 +7075,7 @@ def _booking_confirmation() -> rx.Component:
                 width="100%",
             ),
         ),
-        _policy_callout(),
+        _policy_callout(State.booking_policy_text),
         rx.flex(
             rx.link(
                 rx.button(
@@ -5794,6 +7169,232 @@ def _booking_flow() -> rx.Component:
     )
 
 
+def _vitrine_showcase() -> rx.Component:
+    """Vitrine do salão: capa, descrição, endereço, profissionais e QR."""
+    return rx.box(
+        rx.vstack(
+            rx.hstack(
+                rx.box(
+                    rx.text(
+                        State.public_company_initial,
+                        color="#FFFFFF",
+                        font_size="30px",
+                        font_weight="800",
+                    ),
+                    display="flex",
+                    align_items="center",
+                    justify_content="center",
+                    width="64px",
+                    height="64px",
+                    flex_shrink="0",
+                    border_radius="999px",
+                    background_color=COLORS["accent"],
+                ),
+                rx.vstack(
+                    rx.heading(
+                        State.public_company_name,
+                        size="6",
+                        color="#FFFFFF",
+                        overflow_wrap="anywhere",
+                    ),
+                    rx.cond(
+                        State.public_company_location != "",
+                        rx.text(
+                            State.public_company_location,
+                            color="#C9D4D1",
+                            size="2",
+                        ),
+                        rx.fragment(),
+                    ),
+                    align="start",
+                    spacing="1",
+                    min_width="0",
+                ),
+                align="center",
+                spacing="4",
+                width="100%",
+            ),
+            rx.cond(
+                State.public_company_description != "",
+                rx.text(
+                    State.public_company_description,
+                    color="#FFFFFF",
+                    line_height="1.6",
+                ),
+                rx.fragment(),
+            ),
+            rx.cond(
+                State.public_professional_names.length() > 0,
+                rx.vstack(
+                    rx.text(
+                        "Profissionais",
+                        color="#C9D4D1",
+                        size="2",
+                        weight="bold",
+                    ),
+                    rx.flex(
+                        rx.foreach(
+                            State.public_professional_names,
+                            lambda name: rx.badge(
+                                name,
+                                background_color="rgba(255, 255, 255, 0.14)",
+                                color="#FFFFFF",
+                                border_radius="999px",
+                            ),
+                        ),
+                        wrap="wrap",
+                        gap="2",
+                        width="100%",
+                    ),
+                    align="start",
+                    spacing="2",
+                    width="100%",
+                ),
+                rx.fragment(),
+            ),
+            align="stretch",
+            spacing="4",
+            width="100%",
+        ),
+        width="100%",
+        padding=CARD_DEFAULT_PADDING,
+        border_radius="12px",
+        background_color=COLORS["detail"],
+        box_shadow=SHADOWS["card"],
+    )
+
+
+def _vitrine_direct_header() -> rx.Component:
+    """Cabeçalho enxuto do link direto: só o nome do salão e a reserva,
+    sem a apresentação da vitrine."""
+    return rx.hstack(
+        rx.box(
+            rx.text(
+                State.public_company_initial,
+                color="#FFFFFF",
+                font_size="20px",
+                font_weight="800",
+            ),
+            display="flex",
+            align_items="center",
+            justify_content="center",
+            width="44px",
+            height="44px",
+            flex_shrink="0",
+            border_radius="999px",
+            background_color=COLORS["accent"],
+        ),
+        rx.vstack(
+            rx.heading(
+                State.public_company_name,
+                size="5",
+                color=COLORS["text"],
+                overflow_wrap="anywhere",
+            ),
+            rx.text(
+                "Agendamento online",
+                color=COLORS["muted"],
+                size="2",
+            ),
+            align="start",
+            spacing="0",
+            min_width="0",
+        ),
+        align="center",
+        spacing="3",
+        width="100%",
+    )
+
+
+def _vitrine_share_card() -> rx.Component:
+    """QR code + link público para compartilhar o salão."""
+    return rx.box(
+        rx.vstack(
+            rx.heading("Compartilhar este salão", size="4", color=COLORS["text"]),
+            rx.cond(
+                State.public_company_qr != "",
+                rx.image(
+                    src=State.public_company_qr,
+                    width="148px",
+                    height="148px",
+                    alt="QR code do link público do salão",
+                ),
+                rx.text(
+                    "QR code indisponível no momento. Use o link abaixo.",
+                    color=COLORS["muted"],
+                    size="2",
+                ),
+            ),
+            rx.text(
+                "Aponte a câmera para o QR code ou copie o link:",
+                color=COLORS["muted"],
+                size="2",
+            ),
+            rx.text(
+                State.vitrine_link,
+                color=COLORS["accent_text"],
+                size="2",
+                word_break="break-all",
+            ),
+            rx.button(
+                "Copiar link",
+                on_click=State.copy_vitrine_link,
+                style=BUTTON_STYLES["secondary"],
+                height="40px",
+                width={"initial": "100%", "sm": "auto"},
+            ),
+            rx.text(
+                State.vitrine_copy_notice,
+                role="status",
+                color=COLORS["muted"],
+                size="2",
+            ),
+            rx.divider(color=COLORS["border"]),
+            rx.text(
+                "Link direto de agendamento",
+                color=COLORS["text"],
+                size="3",
+                weight="bold",
+            ),
+            rx.text(
+                "Vai direto pra reserva. O QR code e o link acima "
+                "mostram a página do salão.",
+                color=COLORS["muted"],
+                size="2",
+                text_align="center",
+            ),
+            rx.text(
+                State.direct_booking_link,
+                color=COLORS["accent_text"],
+                size="2",
+                word_break="break-all",
+            ),
+            rx.button(
+                "Copiar link direto",
+                on_click=State.copy_direct_link,
+                style=BUTTON_STYLES["secondary"],
+                height="40px",
+                width={"initial": "100%", "sm": "auto"},
+            ),
+            rx.text(
+                State.direct_copy_notice,
+                role="status",
+                color=COLORS["muted"],
+                size="2",
+            ),
+            align="center",
+            spacing="3",
+            width="100%",
+        ),
+        width="100%",
+        padding=CARD_DEFAULT_PADDING,
+        border=f"1px solid {COLORS['border']}",
+        border_radius="12px",
+        background_color=COLORS["surface"],
+        box_shadow=SHADOWS["soft"],
+    )
+
+
 def public_company_page() -> rx.Component:
     return rx.box(
         rx.vstack(
@@ -5808,13 +7409,29 @@ def public_company_page() -> rx.Component:
                 align="center",
                 width="100%",
             ),
+            rx.cond(
+                State.public_company_found & ~State.booking_direct,
+                rx.vstack(
+                    _vitrine_showcase(),
+                    _vitrine_share_card(),
+                    align="stretch",
+                    spacing=PAGE_SECTION_GAP,
+                    width="100%",
+                ),
+                rx.fragment(),
+            ),
+            rx.cond(
+                State.public_company_found & State.booking_direct,
+                _vitrine_direct_header(),
+                rx.fragment(),
+            ),
             rx.box(
                 rx.vstack(
                     rx.cond(
                         State.public_company_found,
                         rx.vstack(
                             rx.heading(
-                                State.public_company_name,
+                                "Agendar",
                                 size="7",
                                 color=COLORS["text"],
                                 overflow_wrap="anywhere",
@@ -5847,7 +7464,39 @@ def public_company_page() -> rx.Component:
                     width="100%",
                 ),
                 style={**PANEL_STYLE, "max_width": MAX_WIDTHS["client"]},
+                id="agendar",
             ),
+            rx.cond(
+                State.public_company_found & ~State.booking_confirmed
+                & ~State.booking_direct,
+                rx.box(
+                    rx.link(
+                        rx.button(
+                            "Agendar",
+                            width="100%",
+                            height="48px",
+                            background_color=COLORS["accent"],
+                            color=COLORS["surface"],
+                            _hover={"background_color": COLORS["accent_hover"]},
+                        ),
+                        href="#agendar",
+                        width="100%",
+                        max_width=MAX_WIDTHS["client"],
+                    ),
+                    position="fixed",
+                    bottom="0",
+                    left="0",
+                    right="0",
+                    display="flex",
+                    justify_content="center",
+                    padding="12px 20px",
+                    background_color=COLORS["surface"],
+                    border_top=f"1px solid {COLORS['border']}",
+                    z_index="10",
+                ),
+                rx.fragment(),
+            ),
+            rx.box(height="72px"),
             _legal_footer(),
             align="center",
             spacing=PAGE_SECTION_GAP,
@@ -5921,7 +7570,7 @@ def delete_account_page() -> rx.Component:
                                     "",
                                     checked=State.delete_confirmed,
                                     on_change=State.set_delete_confirmed,
-                                    color_scheme="brown",
+                                    color_scheme="green",
                                     size="3",
                                 ),
                                 rx.text(
@@ -6032,6 +7681,12 @@ app.add_page(
     route="/admin/agenda",
     title="Agenda do salão",
     on_load=State.load_admin_agenda,
+)
+app.add_page(
+    admin_settings_page,
+    route="/admin/configuracoes",
+    title="Configurações da empresa",
+    on_load=State.load_admin_settings,
 )
 app.add_page(
     client_appointments_page,

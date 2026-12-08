@@ -1,62 +1,66 @@
-"""Shared Talkia Time design tokens and component styles."""
+"""Shared Talkia Time design tokens and component styles.
+
+Tokens oficiais da Talkia (design-system compartilhado):
+verde #0A8C7B, escuro #17201D, destaque #F2B441, fundo #F7F8F7,
+branco/neutros frios. Bege/creme/marrom/âmbar/laranja são proibidos.
+"""
 
 import reflex as rx
 
 COLORS = {
-    "background": "#F2F6F3",
-    "linen": "#FAFCFB",
+    "background": "#F7F8F7",
+    "linen": "#FFFFFF",
     "surface": "#FFFFFF",
-    "text": "#152420",
-    "muted": "#5B6270",
-    "accent": "#12A57A",
-    "accent_hover": "#0C8A64",
-    "accent_text": "#0B6B4F",
+    "text": "#17201D",
+    "muted": "#5C6663",
+    "accent": "#0A8C7B",
+    "accent_hover": "#097A6A",
+    "accent_text": "#0A8C7B",
     "primary_foreground": "#FFFFFF",
-    "secondary": "#E7F1EB",
-    "sand": "#D6E5DC",
-    "detail": "#21443B",
-    "border": "#DCE7E0",
-    "input": "#C4D6CC",
-    "success": "#1F7A4D",
-    "success_soft": "#E6F4EC",
-    "warning": "#8A6224",
-    "warning_soft": "#F7EEDA",
-    "error": "#9A3B42",
-    "error_soft": "#FAE9EA",
-    "muted_brand": "#3F5A50",
+    "secondary": "#E9F3F0",
+    "sand": "#E2E7E5",
+    "detail": "#17201D",
+    "border": "#E2E7E5",
+    "input": "#D5DDDA",
+    "success": "#0A8C7B",
+    "success_soft": "#E9F3F0",
+    "warning": "#B97E10",
+    "warning_soft": "rgba(242, 180, 65, 0.12)",
+    "error": "#C0392B",
+    "error_soft": "rgba(192, 57, 43, 0.08)",
+    "muted_brand": "#5C6663",
 }
 
 SHADOWS = {
     "soft": (
-        "0 1px 2px rgba(18, 34, 27, 0.04), "
-        "0 4px 14px -6px rgba(18, 34, 27, 0.08)"
+        "0 1px 2px rgba(23, 32, 29, 0.04), "
+        "0 4px 14px -6px rgba(23, 32, 29, 0.08)"
     ),
     "card": (
-        "0 1px 2px rgba(18, 34, 27, 0.04), "
-        "0 18px 40px -18px rgba(18, 34, 27, 0.16)"
+        "0 1px 2px rgba(23, 32, 29, 0.04), "
+        "0 18px 40px -18px rgba(23, 32, 29, 0.16)"
     ),
     "lift": (
-        "0 2px 4px rgba(18, 34, 27, 0.05), "
-        "0 26px 50px -20px rgba(18, 34, 27, 0.24)"
+        "0 2px 4px rgba(23, 32, 29, 0.05), "
+        "0 26px 50px -20px rgba(23, 32, 29, 0.24)"
     ),
     "button": (
         "inset 0 1px 0 rgba(255, 255, 255, 0.12), "
-        "0 8px 18px -8px rgba(18, 34, 27, 0.45)"
+        "0 8px 18px -8px rgba(23, 32, 29, 0.45)"
     ),
-    "focus_input": "0 0 0 4px rgba(18, 165, 122, 0.28)",
+    "focus_input": "0 0 0 4px rgba(10, 140, 123, 0.28)",
     "tile": (
-        "0 1px 2px rgba(18, 34, 27, 0.04), "
-        "0 4px 14px -6px rgba(18, 34, 27, 0.08)"
+        "0 1px 2px rgba(23, 32, 29, 0.04), "
+        "0 4px 14px -6px rgba(23, 32, 29, 0.08)"
     ),
 }
 
 FONT_FAMILY = '"Inter", ui-sans-serif, system-ui, sans-serif'
-HEADING_FONT_FAMILY = '"Montserrat", "Inter", ui-sans-serif, sans-serif'
+HEADING_FONT_FAMILY = '"Inter", ui-sans-serif, system-ui, sans-serif'
 RADIX_ACCENT = "green"
 FONT_STYLESHEET = (
     "https://fonts.googleapis.com/css2?"
-    "family=Inter:wght@400;500;600;700;800&"
-    "family=Montserrat:wght@700;800&display=swap"
+    "family=Inter:wght@400;500;600;700;800&display=swap"
 )
 
 MAX_WIDTHS = {
@@ -74,7 +78,7 @@ PAGE_STYLE = {
     "min_height": "100vh",
     "background_color": COLORS["background"],
     "background_image": (
-        "radial-gradient(ellipse at top, rgba(18, 165, 122, 0.08), "
+        "radial-gradient(ellipse at top, rgba(10, 140, 123, 0.08), "
         "transparent 48%)"
     ),
     "font_family": FONT_FAMILY,
@@ -87,7 +91,7 @@ CARD_STYLE = {
     "max_width": MAX_WIDTHS["auth"],
     "padding": CARD_DEFAULT_PADDING,
     "border": f"1px solid {COLORS['border']}",
-    "border_radius": "28px",
+    "border_radius": "12px",
     "background_color": COLORS["surface"],
     "box_shadow": SHADOWS["card"],
 }
@@ -101,7 +105,7 @@ PANEL_STYLE = {
     "width": "100%",
     "padding": CARD_DEFAULT_PADDING,
     "border": f"1px solid {COLORS['border']}",
-    "border_radius": "28px",
+    "border_radius": "12px",
     "background_color": COLORS["surface"],
     "box_shadow": SHADOWS["soft"],
 }
@@ -109,8 +113,8 @@ PANEL_STYLE = {
 MENU_STYLE = {
     "padding": rx.breakpoints(initial="16px", sm="16px 20px"),
     "border": f"1px solid {COLORS['border']}",
-    "border_radius": "28px",
-    "background_color": "rgba(255, 254, 252, 0.8)",
+    "border_radius": "12px",
+    "background_color": "rgba(255, 255, 255, 0.9)",
     "box_shadow": SHADOWS["soft"],
 }
 
@@ -118,7 +122,7 @@ TILE_STYLE = {
     "width": "100%",
     "padding": rx.breakpoints(initial="20px", sm="24px"),
     "border": f"1px solid {COLORS['border']}",
-    "border_radius": "20px",
+    "border_radius": "12px",
     "background_color": COLORS["linen"],
     "box_shadow": SHADOWS["soft"],
 }
@@ -142,7 +146,7 @@ METRIC_CARD_STYLE = {
     "min_height": "132px",
     "padding": CARD_DEFAULT_PADDING,
     "border": f"1px solid {COLORS['border']}",
-    "border_radius": "20px",
+    "border_radius": "12px",
     "background_color": COLORS["surface"],
     "box_shadow": SHADOWS["soft"],
 }
@@ -151,8 +155,8 @@ EMPTY_STATE_STYLE = {
     "width": "100%",
     "padding": "40px 24px",
     "border": f"1px dashed {COLORS['sand']}",
-    "border_radius": "20px",
-    "background_color": "rgba(252, 250, 246, 0.6)",
+    "border_radius": "12px",
+    "background_color": "rgba(247, 248, 247, 0.6)",
     "text_align": "center",
 }
 
@@ -244,9 +248,9 @@ def loading_state(message: str | rx.Var[str]) -> rx.Component:
         rx.box(
             width="80px",
             height="8px",
-            border_radius="20px",
+            border_radius="12px",
             background_image=(
-                "linear-gradient(90deg, #EBE1D5 25%, #FCFAF6 50%, #EBE1D5 75%)"
+                "linear-gradient(90deg, #E2E7E5 25%, #F7F8F7 50%, #E2E7E5 75%)"
             ),
             background_size="200% 100%",
             animation="btShimmer 1.5s ease-in-out infinite",
@@ -284,7 +288,7 @@ FORM_FIELD_STYLE = {
     "font_family": FONT_FAMILY,
     "font_size": "16px",
     "box_shadow": "none",
-    "_placeholder": {"color": "rgba(117, 103, 92, 0.7)"},
+    "_placeholder": {"color": "rgba(92, 102, 99, 0.7)"},
     "_focus": {
         "border_color": COLORS["accent"],
         "background_color": COLORS["linen"],
@@ -399,7 +403,7 @@ BUTTON_STYLES = {
         **BUTTON_STYLE,
         "background_color": COLORS["surface"],
         "color": COLORS["error"],
-        "border": "1px solid rgba(154, 59, 66, 0.3)",
+        "border": "1px solid rgba(192, 57, 43, 0.3)",
         "box_shadow": "none",
         "_hover": {"background_color": COLORS["error_soft"]},
     },
@@ -408,7 +412,7 @@ BUTTON_STYLES = {
         "background_color": "transparent",
         "color": COLORS["accent"],
         "text_decoration": "underline",
-        "text_decoration_color": "rgba(191, 156, 114, 0.6)",
+        "text_decoration_color": "rgba(10, 140, 123, 0.6)",
         "text_underline_offset": "4px",
         "box_shadow": "none",
     },
@@ -525,7 +529,7 @@ GLOBAL_STYLES = {
         },
         "[aria-invalid='true']:focus": {
             "border_color": COLORS["error"],
-            "box_shadow": "0 0 0 4px rgba(154, 59, 66, 0.16)",
+            "box_shadow": "0 0 0 4px rgba(192, 57, 43, 0.16)",
         },
     },
     rx.callout: {
@@ -538,7 +542,7 @@ GLOBAL_STYLES = {
         "align_items": "flex-start",
         "gap": "8px",
         "padding": "8px 12px",
-        "border": "1px solid rgba(154, 59, 66, 0.18)",
+        "border": "1px solid rgba(192, 57, 43, 0.18)",
         "border_left": f"3px solid {COLORS['error']}",
         "border_radius": "14px",
         "background_color": COLORS["error_soft"],
