@@ -30,6 +30,7 @@ nada muda: essas rotas continuam no Xano.
 """
 
 import json
+from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
@@ -115,6 +116,29 @@ def _auth(
     token: str | None = None,
 ) -> tuple[int, object]:
     return _http(method, f"{SUPABASE_URL}{_AUTH}/{path.lstrip('/')}", payload, token)
+
+
+def _epoch_ms_to_iso(value: object) -> object:
+    """Converte epoch (ms ou s) para ISO 8601 com fuso; o resto passa.
+
+    O frontend monta os horários como epoch em milissegundos (int) —
+    formato que o endpoint do Xano aceitava. As RPCs
+    ``bt_create_appointment`` e ``bt_reschedule_appointment`` recebem
+    ``timestamptz`` e o PostgREST rejeita número JSON nesse parâmetro
+    (bug corrigido em 08/12/2026: TODA reserva falhava no backend
+    Supabase). A conversão fica só nesta camada; o contrato com o
+    frontend e com o modo Xano não muda.
+
+    O critério de magnitude é o mesmo de ``_local_datetime`` no
+    frontend.py: ``abs >= 100_000_000_000`` é milissegundos; abaixo
+    disso, segundos. Strings (já em ISO) e ``None`` voltam como estão.
+    """
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return value
+    seconds = value / 1000 if abs(value) >= 100_000_000_000 else value
+    return datetime.fromtimestamp(seconds, tz=timezone.utc).isoformat()
 
 
 # ----------------------------------------------------------------------
@@ -728,7 +752,7 @@ def supabase_request(
             "p_service_id": payload.get("service_id"),
             "p_professional_id": (int(professional_id)
                                   if professional_id is not None else None),
-            "p_starts_at": payload.get("starts_at"),
+            "p_starts_at": _epoch_ms_to_iso(payload.get("starts_at")),
             "p_whatsapp_reminder_opt_in":
                 payload.get("whatsapp_reminder_opt_in"),
         }, token)
@@ -754,7 +778,7 @@ def supabase_request(
             return 401, {"message": "Invalid login credentials."}
         return _rpc("bt_reschedule_appointment", {
             "p_appointment_id": int(parts[2]),
-            "p_starts_at": (payload or {}).get("starts_at"),
+            "p_starts_at": _epoch_ms_to_iso((payload or {}).get("starts_at")),
         }, token)
 
     if group == "agenda" and len(parts) == 4 \
